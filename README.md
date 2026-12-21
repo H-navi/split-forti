@@ -1,0 +1,111 @@
+# SplitForti
+
+Aplikasi desktop Windows untuk mengelola VPN **OpenConnect** dengan **split tunnel** yang terkendali. Hanya halaman internal yang Anda daftarkan (domain, URL, IP, atau CIDR) yang diarahkan lewat VPN; sisa trafik internet tetap memakai koneksi biasa. Konfigurasi **openfortivpn** dan **OpenConnect** dapat diimpor dan dikonversi otomatis.
+
+Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build Node.js.
+
+## Fitur utama
+
+- **Daftar halaman internal** dalam bentuk domain (`gitlab.example.co.id`), suffix domain (`.example.co.id` / `*.example.co.id`), URL (`https://intranet.example.co.id/halaman`), IP (`10.1.2.3`), atau CIDR (`10.0.0.0/8`).
+- **Split tunnel IPv4**: rute hanya untuk IP/CIDR terdaftar; domain diarahkan memakai **Windows NRPT** ke DNS internal yang diberikan VPN, lalu DNS server itu otomatis diberi rute `/32` lewat VPN.
+- **Import otomatis** konfigurasi/CLI `openfortivpn` dan `openconnect` (termasuk konversi fingerprint sertifikat SHA-256 hex ke `pin-sha256:`).
+- **Autentikasi interaktif**: password dikirim lewat `stdin`, prompt OTP/2FA/challenge ditangkap dari output `openconnect` dan ditampilkan sebagai dialog.
+- **Password aman** di Windows Credential Manager (lewat crate `keyring`); password/OTP tidak pernah ditulis ke profil JSON atau log.
+- **Profil tersimpan** di `%APPDATA%\SplitForti\profiles.json`, dengan penulisan atomik.
+- **Sidecar OpenConnect terbundel** (OpenConnect 9.21 + DLL + `wintun.dll` + `vpnc-script-win.js`), tanpa FortiClient dan tanpa WSL.
+- **System tray**, modal OTP, editor allowlist dengan pratinjau, konsol log, dan status koneksi real-time.
+- **UAC**: executable meminta hak Administrator agar dapat membuat adapter Wintun, rute, dan aturan NRPT.
+
+## Mulai cepat
+
+Prasyarat untuk membangun dari source:
+
+- Windows 10/11 x64
+- Rust stable (`x86_64-pc-windows-msvc`)
+- Visual Studio 2022 Build Tools (C++ workload)
+- WebView2 Runtime (sudah tersedia di Windows 11)
+- (opsional) Tauri CLI v2 untuk membuat installer: `cargo install tauri-cli --version "^2" --locked`
+
+```powershell
+# jalankan dalam mode pengembangan (binary meminta UAC)
+cargo run --manifest-path src-tauri/Cargo.toml
+
+# atau membuat installer NSIS
+cargo tauri build
+```
+
+Menjalankan pengujian:
+
+```powershell
+cargo test --manifest-path src-tauri/Cargo.toml
+```
+
+Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. Jalankan aplikasi hasil build, setujui prompt UAC, lalu:
+
+1. Klik **Impor** dan pilih berkas konfigurasi `openfortivpn`/`openconnect`, atau klik **Baru**.
+2. Lengkapi daftar **Halaman internal** (satu entri per baris), misalnya:
+
+   ```text
+   10.0.0.0/8
+   192.168.15.0/24
+   .pln.co.id
+   gitlab.pln.co.id
+   ```
+
+3. Simpan profil, isi password (centang simpan ke Credential Manager bila perlu).
+4. Klik **Hubungkan**. Jika server meminta OTP, masukkan kode pada dialog yang muncul.
+5. Klik **Putuskan** untuk menghentikan VPN dan membersihkan aturan NRPT.
+
+## Format yang didukung saat impor
+
+| Sumber | Contoh kunci/opsi | Catatan konversi |
+| --- | --- | --- |
+| openfortivpn config | `host`, `port`, `username`, `realm`, `password`, `trusted-cert`, `set-routes`, `set-dns` | `trusted-cert` hex 64 karakter → `pin-sha256:<base64>`; `no-routes`/`set-routes=0` tidak menambah rute default; tanpa `set-routes=0` dan tanpa allowlist, ditambahkan `0.0.0.0/0` agar perilaku full-tunnel asal tetap terjaga. |
+| openfortivpn CLI | `openfortivpn vpn.example.com:10443 -u alice --trusted-cert ...` | Opsi utama dipetakan; `-c` tidak dibaca otomatis. |
+| OpenConnect config | `protocol`, `server`, `user`, `servercert`, `authgroup`, `mtu`, `no-dtls` | `script`/`interface` diganti oleh engine SplitForti. |
+| OpenConnect CLI | `openconnect --protocol=fortinet --no-dtls --servercert=pin-sha256:... --user=... vpn.example.com:10443` | Mendukung `--opsi=nilai`, `--opsi nilai`, dan `-u`. |
+
+Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `subnets` / `allowlist` untuk IP/CIDR dan `internal-domains` / `domains` / `split-dns` / `search-domains` untuk domain.
+
+## Struktur proyek
+
+```text
+.
+├── README.md                     # ikhtisar dan mulai cepat
+├── ANALISIS-KEBUTUHAN.md         # analisis kebutuhan dan keputusan desain
+├── ARSITEKTUR.md                 # arsitektur, kontrak data, alur, keamanan
+├── RENCANA-IMPLEMENTASI.md       # rencana bertahap dan status
+├── PANDUAN-PENGGUNA.md           # panduan pemakaian dan troubleshooting
+├── THIRD-PARTY-NOTICES.md        # lisensi komponen pihak ketiga
+└── src-tauri/
+    ├── Cargo.toml
+    ├── build.rs
+    ├── app.manifest              # requireAdministrator
+    ├── tauri.conf.json
+    ├── capabilities/default.json
+    ├── icons/
+    ├── resources/
+    │   ├── openconnect/          # openconnect.exe, DLL, wintun.dll, vpnc-script-win.js
+    │   └── scripts/              # splitforti-script.js (wrapper split tunnel)
+    ├── src/                      # backend Rust
+    └── tests/fixtures/           # fixture pengujian skrip
+└── ui/                           # frontend statis (HTML/CSS/JS)
+```
+
+Folder referensi `/docs/` dan `/paket-openconnect-split/` tidak dilacak Git (lihat `.gitignore`).
+
+## Keamanan dan batasan
+
+- Aplikasi harus berjalan sebagai Administrator (manifest UAC) dan memeriksa elevasi sebelum menghubungkan.
+- Hanya IPv4 yang didukung untuk rute split dan DNS internal. IPv6 dari server dinonaktifkan pada adapter VPN agar tidak mengambil alih default route.
+- Server certificate pin sangat disarankan. Tanpa pin, `openconnect` memakai validasi CA sistem.
+- Domain internal membutuhkan DNS internal yang dikirim server VPN. Jika server tidak mengirim DNS dan tidak ada IP/CIDR, koneksi dianggap gagal (tidak pernah jatuh diam-diam ke full tunnel).
+- `openconnect.exe` dihentikan dengan terminate saat **Putuskan**; OS menghancurkan adapter Wintun beserta rutenya. Aturan NRPT dan rute host gateway dibersihkan oleh aplikasi. Sisa aturan akibat crash dibersihkan saat aplikasi dimulai kembali.
+
+## Dokumentasi lengkap
+
+- [ANALISIS-KEBUTUHAN.md](ANALISIS-KEBUTUHAN.md) — kebutuhan fungsional/nonfungsional, analisis referensi, risiko.
+- [ARSITEKTUR.md](ARSITEKTUR.md) — rancangan teknis, state machine, format berkas, kontrak perintah/event.
+- [RENCANA-IMPLEMENTASI.md](RENCANA-IMPLEMENTASI.md) — tahapan eksekusi, kriteria penerimaan, status.
+- [PANDUAN-PENGGUNA.md](PANDUAN-PENGGUNA.md) — instalasi, pemakaian, impor, troubleshooting.
+- [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) — lisensi OpenConnect, vpnc-scripts, Wintun, dan dependensi lain.

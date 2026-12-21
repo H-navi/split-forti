@@ -1,0 +1,15 @@
+# Referensi dan paket contoh (tidak dilacak Git)
+/docs/
+/paket-openconnect-split/
+
+# Rust / Tauri
+/target/
+/src-tauri/target/
+/src-tauri/gen/
+
+# Lokal
+*.log
+Thumbs.db
+.DS_Store
+.idea/
+.vscode/
