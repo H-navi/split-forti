@@ -286,8 +286,15 @@ fn preview_import(
     app: State<'_, TauriApp>,
     content: String,
     hint: Option<String>,
+    export_password: Option<String>,
+    connection: Option<usize>,
 ) -> Result<ImportPreview, String> {
-    app.inner.preview_import(&content, hint.as_deref())
+    app.inner.preview_import(
+        &content,
+        hint.as_deref(),
+        export_password.as_deref(),
+        connection,
+    )
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -295,10 +302,17 @@ fn import_profile(
     app: State<'_, TauriApp>,
     content: String,
     hint: Option<String>,
+    export_password: Option<String>,
+    connection: Option<usize>,
     save_password: bool,
 ) -> Result<ImportCommitResult, String> {
-    app.inner
-        .import_profile(&content, hint.as_deref(), save_password)
+    app.inner.import_profile(
+        &content,
+        hint.as_deref(),
+        export_password.as_deref(),
+        connection,
+        save_password,
+    )
 }
 
 #[tauri::command(rename_all = "snake_case")]

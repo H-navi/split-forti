@@ -1,6 +1,6 @@
 # SplitForti
 
-Aplikasi desktop Windows untuk mengelola VPN **OpenConnect** dengan **split tunnel** yang terkendali. Hanya halaman internal yang Anda daftarkan (domain, URL, IP, atau CIDR) yang diarahkan lewat VPN; sisa trafik internet tetap memakai koneksi biasa. Konfigurasi **openfortivpn** dan **OpenConnect** dapat diimpor dan dikonversi otomatis.
+Aplikasi desktop Windows untuk mengelola VPN **OpenConnect** dengan **split tunnel** yang terkendali. Hanya halaman internal yang Anda daftarkan (domain, URL, IP, atau CIDR) yang diarahkan lewat VPN; sisa trafik internet tetap memakai koneksi biasa. Konfigurasi **openfortivpn**, **OpenConnect**, dan ekspor XML **FortiClient** dapat diimpor dan dikonversi otomatis.
 
 Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build Node.js.
 
@@ -8,7 +8,7 @@ Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build 
 
 - **Daftar halaman internal** dalam bentuk domain (`gitlab.example.co.id`), suffix domain (`.example.co.id` / `*.example.co.id`), URL (`https://intranet.example.co.id/halaman`), IP (`10.1.2.3`), atau CIDR (`10.0.0.0/8`).
 - **Split tunnel IPv4**: rute hanya untuk IP/CIDR terdaftar; domain diarahkan memakai **Windows NRPT** ke DNS internal yang diberikan VPN, lalu DNS server itu otomatis diberi rute `/32` lewat VPN.
-- **Import otomatis** konfigurasi/CLI `openfortivpn` dan `openconnect` (termasuk konversi fingerprint sertifikat SHA-256 hex ke `pin-sha256:`).
+- **Import otomatis** konfigurasi/CLI `openfortivpn`, `openconnect`, dan ekspor XML `FortiClient` (termasuk dekripsi nilai `EncX` dengan password ekspor serta konversi fingerprint sertifikat SHA-256 hex ke `pin-sha256:`).
 - **Autentikasi interaktif**: password dikirim lewat `stdin`, prompt OTP/2FA/challenge ditangkap dari output `openconnect` dan ditampilkan sebagai dialog.
 - **Password aman** di Windows Credential Manager (lewat crate `keyring`); password/OTP tidak pernah ditulis ke profil JSON atau log.
 - **Profil tersimpan** di `%APPDATA%\SplitForti\profiles.json`, dengan penulisan atomik.
@@ -42,7 +42,7 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. Jalankan aplikasi hasil build, setujui prompt UAC, lalu:
 
-1. Klik **Impor** dan pilih berkas konfigurasi `openfortivpn`/`openconnect`, atau klik **Baru**.
+1. Klik **Impor** dan pilih berkas konfigurasi `openfortivpn`/`openconnect` atau ekspor XML `FortiClient`, atau klik **Baru**.
 2. Lengkapi daftar **Halaman internal** (satu entri per baris), misalnya:
 
    ```text
@@ -64,6 +64,7 @@ Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. 
 | openfortivpn CLI | `openfortivpn vpn.example.com:10443 -u alice --trusted-cert ...` | Opsi utama dipetakan; `-c` tidak dibaca otomatis. |
 | OpenConnect config | `protocol`, `server`, `user`, `servercert`, `authgroup`, `mtu`, `no-dtls` | `script`/`interface` diganti oleh engine SplitForti. |
 | OpenConnect CLI | `openconnect --protocol=fortinet --no-dtls --servercert=pin-sha256:... --user=... vpn.example.com:10443` | Mendukung `--opsi=nilai`, `--opsi nilai`, dan `-u`. |
+| FortiClient XML export | `<forticlient_configuration ...>` dengan `<server>`, `<username>EncX ...</username>`, `<preferred_dtls_tunnel>`, `Sslvpn\Tunnels\...` | Isi **Password ekspor FortiClient** untuk mendekripsi `EncX` (AES-128-CTR + PBKDF2-HMAC-SHA1, username UTF-8 dan password tersimpan UTF-16LE). Bila berkas memuat beberapa koneksi SSL-VPN, pilih salah satu di pratinjau; koneksi IPsec dilewati dengan peringatan. Allowlist tetap ditambahkan manual. |
 
 Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `subnets` / `allowlist` untuk IP/CIDR dan `internal-domains` / `domains` / `split-dns` / `search-domains` untuk domain.
 

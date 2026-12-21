@@ -33,6 +33,7 @@
     'openfortivpn-cli': 'OpenFortiVPN · perintah CLI',
     'openconnect-config': 'OpenConnect · berkas konfigurasi',
     'openconnect-cli': 'OpenConnect · perintah CLI',
+    'forticlient-xml': 'FortiClient · ekspor XML',
   };
 
   const tauri = window.__TAURI__ || null;
@@ -54,7 +55,8 @@
     logAutoScroll: true,
     unreadLogs: false,
     importPreview: null,
-    importPreviewContent: null,
+    importPreviewKey: null,
+    importConnection: null,
     connectTargetId: null,
     connectBusy: false,
     promptKey: null,
@@ -1197,9 +1199,13 @@
 
   /* -------------------------------------------------------------- import UI */
 
+  function importInputKey(content, hint, exportPassword) {
+    return content + '\u0000' + hint + '\u0000' + exportPassword;
+  }
+
   function invalidateImportPreview() {
     state.importPreview = null;
-    state.importPreviewContent = null;
+    state.importPreviewKey = null;
     const box = $('import-preview');
     box.classList.add('hidden');
     box.replaceChildren();
@@ -1209,6 +1215,8 @@
   function openImportModal() {
     $('import-content').value = '';
     $('import-hint').value = '';
+    $('import-export-password').value = '';
+    state.importConnection = null;
     $('import-file-name').textContent = 'Belum ada berkas dipilih.';
     $('import-file').value = '';
     invalidateImportPreview();
@@ -1223,6 +1231,7 @@
       const text = await file.text();
       $('import-content').value = text;
       $('import-hint').value = file.name;
+      state.importConnection = null;
       $('import-file-name').textContent = file.name + ' (' + file.size.toLocaleString('id-ID') + ' byte)';
       invalidateImportPreview();
     } catch (err) {
@@ -1270,7 +1279,10 @@
     const passwordBox = preview.has_password
       ? el('div', {
           class: 'password-found',
-          text: 'Password ditemukan di konfigurasi. Password tidak ditampilkan di pratinjau dan hanya disimpan bila opsi di bawah dicentang.',
+          text:
+            preview.format === 'forticlient-xml'
+              ? 'Password tersimpan berhasil didekripsi dari konfigurasi FortiClient. Password tidak ditampilkan di pratinjau dan hanya disimpan bila opsi di bawah dicentang.'
+              : 'Password ditemukan di konfigurasi. Password tidak ditampilkan di pratinjau dan hanya disimpan bila opsi di bawah dicentang.',
         })
       : el('div', {
           class: 'password-none',
@@ -1289,6 +1301,29 @@
       ),
       importAllowSection('Domain / Suffix Internal', p.internal_domains, 'domain', 'Tidak ada domain internal dari konfigurasi.'),
     ];
+
+    const options = Array.isArray(preview.options) ? preview.options : [];
+    if (options.length > 1) {
+      const select = el(
+        'select',
+        { id: 'import-connection' },
+        options.map((opt) => {
+          const parts = [opt.name || 'Koneksi ' + (Number(opt.index) + 1), opt.gateway || '—'];
+          if (opt.username) parts.push(opt.username);
+          return el('option', { value: String(opt.index), text: parts.join(' — ') });
+        }),
+      );
+      if (preview.selected_option !== null && preview.selected_option !== undefined) {
+        select.value = String(preview.selected_option);
+      }
+      select.addEventListener('change', () => {
+        handleImportPreview(Number(select.value));
+      });
+      sections.splice(1, 0, el('div', { class: 'field' }, [
+        el('label', { for: 'import-connection', text: 'Koneksi VPN dalam berkas (' + options.length + ')' }),
+        select,
+      ]));
+    }
 
     if (warnings.length > 0) {
       sections.push(
@@ -1323,7 +1358,7 @@
     box.classList.remove('hidden');
   }
 
-  async function handleImportPreview() {
+  async function handleImportPreview(connectionIndex) {
     const content = $('import-content').value;
     if (!content.trim()) {
       toast('warning', 'Tempel isi konfigurasi atau pilih berkas terlebih dahulu.');
@@ -1332,16 +1367,35 @@
     }
     const hintValue = $('import-hint').value.trim();
     const hint = hintValue ? hintValue : null;
+    const exportPassword = $('import-export-password').value;
+    const key = importInputKey(content, hintValue, exportPassword);
+    const args = {
+      content: content,
+      hint: hint,
+      export_password: exportPassword ? exportPassword : null,
+    };
+    let selectedIndex = null;
+    if (typeof connectionIndex === 'number' && Number.isInteger(connectionIndex) && connectionIndex >= 0) {
+      selectedIndex = connectionIndex;
+    } else if (Number.isInteger(state.importConnection) && state.importConnection >= 0) {
+      selectedIndex = state.importConnection;
+    }
+    if (selectedIndex !== null) {
+      args.connection = selectedIndex;
+    }
     setButtonBusy($('btn-import-preview'), true, 'Memproses…');
     try {
-      const preview = await invoke('preview_import', { content: content, hint: hint });
+      const preview = await invoke('preview_import', args);
       state.importPreview = preview;
-      state.importPreviewContent = content;
+      state.importPreviewKey = key;
+      if (Number.isInteger(preview.selected_option) && preview.selected_option >= 0) {
+        state.importConnection = preview.selected_option;
+      }
       renderImportPreview(preview);
       $('btn-import-save').disabled = false;
     } catch (err) {
       state.importPreview = null;
-      state.importPreviewContent = null;
+      state.importPreviewKey = null;
       showImportError(errMessage(err));
       $('btn-import-save').disabled = true;
     } finally {
@@ -1351,20 +1405,28 @@
 
   async function handleImportSave() {
     const content = $('import-content').value;
-    if (!state.importPreview || state.importPreviewContent !== content) {
+    const hintValue = $('import-hint').value.trim();
+    const hint = hintValue ? hintValue : null;
+    const exportPassword = $('import-export-password').value;
+    const key = importInputKey(content, hintValue, exportPassword);
+    if (!state.importPreview || state.importPreviewKey !== key) {
       toast('warning', 'Klik "Pratinjau" terlebih dahulu sebelum menyimpan profil.');
       return;
     }
-    const hintValue = $('import-hint').value.trim();
-    const hint = hintValue ? hintValue : null;
     const saveBox = $('import-save-password');
     const savePassword = Boolean(saveBox && saveBox.checked && !saveBox.disabled);
+    const connection =
+      state.importPreview.selected_option === null || state.importPreview.selected_option === undefined
+        ? null
+        : state.importPreview.selected_option;
     const saveButton = $('btn-import-save');
     setButtonBusy(saveButton, true, 'Menyimpan…');
     try {
       const result = await invoke('import_profile', {
         content: content,
         hint: hint,
+        export_password: exportPassword ? exportPassword : null,
+        connection: connection,
         save_password: savePassword,
       });
       hideModal('modal-import');
@@ -1386,7 +1448,12 @@
       toast('error', errMessage(err));
     } finally {
       setButtonBusy(saveButton, false, 'Simpan Profil');
-      if (state.importPreview && state.importPreviewContent === $('import-content').value) {
+      const currentKey = importInputKey(
+        $('import-content').value,
+        $('import-hint').value.trim(),
+        $('import-export-password').value,
+      );
+      if (state.importPreview && state.importPreviewKey === currentKey) {
         saveButton.disabled = false;
       }
     }
@@ -1513,8 +1580,12 @@
     $('btn-import-preview').addEventListener('click', handleImportPreview);
     $('btn-import-save').addEventListener('click', handleImportSave);
     $('import-file').addEventListener('change', handleImportFile);
-    $('import-content').addEventListener('input', invalidateImportPreview);
+    $('import-content').addEventListener('input', () => {
+      state.importConnection = null;
+      invalidateImportPreview();
+    });
     $('import-hint').addEventListener('input', invalidateImportPreview);
+    $('import-export-password').addEventListener('input', invalidateImportPreview);
 
     // Modal konfirmasi
     $('confirm-ok').addEventListener('click', handleConfirmOk);

@@ -211,14 +211,31 @@ pub struct ProfileListItem {
     pub has_saved_password: bool,
 }
 
+/// Pilihan koneksi saat satu berkas impor memuat beberapa profil VPN
+/// (mis. ekspor XML FortiClient dengan banyak koneksi SSL-VPN).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportOption {
+    /// Indeks koneksi yang dipakai sebagai `connection` saat pratinjau/impor.
+    pub index: usize,
+    pub name: String,
+    pub gateway: String,
+    pub username: String,
+}
+
 /// Hasil pratinjau impor. Password tidak pernah dimasukkan ke struct ini.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ImportPreview {
-    /// `openfortivpn-config`, `openfortivpn-cli`, `openconnect-config`, `openconnect-cli`.
+    /// `openfortivpn-config`, `openfortivpn-cli`, `openconnect-config`, `openconnect-cli`, `forticlient-xml`.
     pub format: String,
     pub profile: VpnProfile,
     pub has_password: bool,
     pub warnings: Vec<String>,
+    /// Daftar koneksi yang dapat dipilih (kosong untuk format satu profil).
+    #[serde(default)]
+    pub options: Vec<ImportOption>,
+    /// Indeks koneksi terpilih di [`ImportPreview::options`] (jika ada).
+    #[serde(default)]
+    pub selected_option: Option<usize>,
 }
 
 /// Hasil penyimpanan hasil impor.

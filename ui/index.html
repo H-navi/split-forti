@@ -330,7 +330,7 @@
         <button type="button" class="icon-btn" data-close-modal="modal-import" aria-label="Tutup">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="muted">Tempel isi konfigurasi <strong>openfortivpn</strong> / <strong>openconnect</strong> atau perintah CLI-nya, atau pilih berkas dari komputer. Password yang ditemukan tidak ditampilkan di pratinjau.</p>
+        <p class="muted">Tempel isi konfigurasi <strong>openfortivpn</strong> / <strong>openconnect</strong>, perintah CLI-nya, atau ekspor XML <strong>FortiClient</strong>, atau pilih berkas dari komputer. Password yang ditemukan tidak ditampilkan di pratinjau.</p>
         <div class="import-source">
           <label class="btn ghost file-btn">
             <input type="file" id="import-file" accept=".conf,.config,.ovpn,.txt,.ini,*/*" />
@@ -345,6 +345,11 @@
         <div class="field">
           <label for="import-hint">Nama berkas / petunjuk format (opsional)</label>
           <input id="import-hint" type="text" spellcheck="false" placeholder="mis. vpn.conf" autocomplete="off" />
+        </div>
+        <div class="field">
+          <label for="import-export-password">Password ekspor FortiClient (opsional)</label>
+          <input id="import-export-password" type="password" spellcheck="false" autocomplete="off" placeholder="Khusus berkas XML FortiClient yang diekspor dengan password" />
+          <span class="hint">Dipakai untuk mendekripsi username / password tersimpan (EncX) pada ekspor XML FortiClient (<code>FCConfig -p</code>). Tidak disimpan sebagai password VPN.</span>
         </div>
         <div class="import-actions">
           <button type="button" class="btn" id="btn-import-preview">Pratinjau</button>

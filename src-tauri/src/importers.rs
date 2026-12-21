@@ -4,19 +4,37 @@
 //! Password yang ditemukan dikembalikan terpisah dari [`ImportPreview`] agar
 //! tidak pernah ikut terserialisasi ke UI.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
+use aes::cipher::{generic_array::GenericArray, BlockEncrypt, KeyInit};
+use aes::Aes128;
+use hmac::{Hmac, Mac};
+use pbkdf2::pbkdf2_hmac;
+use roxmltree::{Document, Node};
+use sha1::Sha1;
 use url::Url;
 
 use crate::allowlist::{normalize_gateway, normalize_profile, normalize_server_cert, parse_allowlist_text};
 use crate::models::{
-    ImportPreview, VpnProfile, VpnProtocol, DEFAULT_MTU, MAX_MTU, MIN_MTU,
+    ImportOption, ImportPreview, VpnProfile, VpnProtocol, DEFAULT_MTU, MAX_MTU, MIN_MTU,
 };
 
 pub const FORMAT_OFVPN_CONFIG: &str = "openfortivpn-config";
 pub const FORMAT_OFVPN_CLI: &str = "openfortivpn-cli";
 pub const FORMAT_OC_CONFIG: &str = "openconnect-config";
 pub const FORMAT_OC_CLI: &str = "openconnect-cli";
+pub const FORMAT_FORTICLIENT_XML: &str = "forticlient-xml";
+
+/// Opsi tambahan untuk [`parse_import_with`].
+#[derive(Debug, Clone, Default)]
+pub struct ImportOptions<'a> {
+    /// Nama berkas atau petunjuk format.
+    pub hint: Option<&'a str>,
+    /// Password ekspor FortiClient (`FCConfig -p`) untuk mendekripsi nilai `EncX`.
+    pub export_password: Option<&'a str>,
+    /// Indeks koneksi SSL-VPN yang dipilih dari ekspor XML FortiClient.
+    pub connection: Option<usize>,
+}
 
 /// Hasil parsing lengkap, termasuk password sementara.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -30,9 +48,24 @@ pub struct ParsedImport {
 /// `hint` dapat berupa nama berkas atau petunjuk format; hanya dipakai untuk
 /// memutus deteksi format yang ambigu.
 pub fn parse_import(content: &str, hint: Option<&str>) -> Result<ParsedImport, String> {
+    parse_import_with(
+        content,
+        &ImportOptions {
+            hint,
+            ..ImportOptions::default()
+        },
+    )
+}
+
+/// Parse konten dengan opsi tambahan (password ekspor FortiClient dan pilihan koneksi).
+pub fn parse_import_with(content: &str, options: &ImportOptions<'_>) -> Result<ParsedImport, String> {
     let content = content.strip_prefix('\u{feff}').unwrap_or(content);
     if content.trim().is_empty() {
         return Err("Konten konfigurasi kosong".into());
+    }
+
+    if content.trim_start().starts_with('<') {
+        return parse_forticlient_xml(content, options);
     }
 
     if let Some(command) = first_command(content) {
@@ -44,7 +77,7 @@ pub fn parse_import(content: &str, hint: Option<&str>) -> Result<ParsedImport, S
         return Err("Konten konfigurasi tidak berisi opsi yang dapat dibaca".into());
     }
 
-    let format = detect_config_format(&entries, hint)?;
+    let format = detect_config_format(&entries, options.hint)?;
     match format {
         ConfigKind::OpenFortiVpn => parse_ofvpn_config(entries),
         ConfigKind::OpenConnect => parse_oc_config(entries),
@@ -987,6 +1020,8 @@ fn finalize_import(
             profile,
             has_password,
             warnings: c.warnings,
+            options: Vec::new(),
+            selected_option: None,
         },
         password,
     })
@@ -1403,6 +1438,417 @@ fn parse_ofvpn_cli(args: &[String]) -> Result<ParsedImport, String> {
     finalize_import(FORMAT_OFVPN_CLI, c, VpnProtocol::Fortinet, true)
 }
 
+// ---------------------------------------------------------------------------
+// FortiClient XML export (`forticlient_configuration`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Clone, Default)]
+struct FortiUserConfig {
+    data1: Option<String>,
+    data2: Option<String>,
+}
+
+#[derive(Debug, Clone)]
+struct FortiSslConnection {
+    name: String,
+    description: String,
+    server: String,
+    username: Option<String>,
+    password: Option<String>,
+}
+
+fn xml_child<'a, 'i>(node: Node<'a, 'i>, name: &str) -> Option<Node<'a, 'i>> {
+    node.children()
+        .find(|n| n.is_element() && n.tag_name().name() == name)
+}
+
+fn xml_text(node: Node<'_, '_>, name: &str) -> Option<String> {
+    let child = xml_child(node, name)?;
+    let mut out = String::new();
+    for d in child.descendants() {
+        if d.is_text() {
+            if let Some(t) = d.text() {
+                out.push_str(t);
+            }
+        }
+    }
+    Some(out.trim().to_string())
+}
+
+fn is_encx_value(raw: &str) -> bool {
+    let trimmed = raw.trim_start();
+    trimmed.len() >= 4
+        && trimmed.as_bytes()[..4].eq_ignore_ascii_case(b"encx")
+        && trimmed[4..]
+            .chars()
+            .next()
+            .map(|c| c.is_whitespace())
+            .unwrap_or(true)
+}
+
+fn hex_nibble(b: u8) -> u8 {
+    match b {
+        b'0'..=b'9' => b - b'0',
+        b'a'..=b'f' => b - b'a' + 10,
+        b'A'..=b'F' => b - b'A' + 10,
+        _ => 0,
+    }
+}
+
+fn decode_hex(input: &str) -> Result<Vec<u8>, String> {
+    let compact: Vec<u8> = input.bytes().filter(|b| !b.is_ascii_whitespace()).collect();
+    if compact.len() % 2 != 0 {
+        return Err("jumlah digit hex EncX ganjil".into());
+    }
+    if !compact.iter().all(|b| b.is_ascii_hexdigit()) {
+        return Err("nilai EncX bukan hex yang valid".into());
+    }
+    let mut out = Vec::with_capacity(compact.len() / 2);
+    for pair in compact.chunks_exact(2) {
+        out.push((hex_nibble(pair[0]) << 4) | hex_nibble(pair[1]));
+    }
+    Ok(out)
+}
+
+fn decode_utf16le(bytes: &[u8]) -> String {
+    let units: Vec<u16> = bytes
+        .chunks_exact(2)
+        .map(|c| u16::from_le_bytes([c[0], c[1]]))
+        .collect();
+    let s = String::from_utf16_lossy(&units);
+    s.trim_start_matches('\u{feff}')
+        .trim_end_matches('\0')
+        .to_string()
+}
+
+/// Nilai kredensial FortiClient disimpan sebagai UTF-8 (tag XML) atau
+/// UTF-16LE (nilai DATA1/DATA2 di `user_configuration`).
+fn decode_forti_secret_bytes(bytes: &[u8]) -> String {
+    if bytes.len() >= 2 && bytes[0] == 0xFF && bytes[1] == 0xFE {
+        return decode_utf16le(bytes);
+    }
+    if bytes.len() >= 2 && bytes.len() % 2 == 0 {
+        let units = bytes.len() / 2;
+        let zero_high = bytes.chunks_exact(2).filter(|c| c[1] == 0).count();
+        if zero_high * 2 >= units {
+            return decode_utf16le(bytes);
+        }
+    }
+    let s = String::from_utf8_lossy(bytes).into_owned();
+    s.trim_end_matches('\0').to_string()
+}
+
+/// Dekripsi nilai `EncX <hex>` hasil ekspor FortiClient ber-password.
+///
+/// Skema: `[salt 8B][verifier 2B][AES-128-CTR ciphertext][HMAC-SHA1 10B]`;
+/// kunci diturunkan dengan PBKDF2-HMAC-SHA1(password, salt, 1000 iterasi,
+/// 34 byte) menjadi kunci AES 16B + kunci MAC 16B + verifier 2B. CTR memakai
+/// counter blok 32-bit little-endian mulai dari 1 (format WinZip AES-128).
+fn decrypt_forticlient_encx(raw: &str, password: &str) -> Result<String, String> {
+    let trimmed = raw.trim();
+    if !is_encx_value(trimmed) {
+        return Err("nilai bukan format EncX".into());
+    }
+    let bytes = decode_hex(trimmed[4..].trim_start())?;
+    if bytes.len() < 20 {
+        return Err("nilai EncX terlalu pendek".into());
+    }
+    let salt = &bytes[0..8];
+    let marker = &bytes[8..10];
+    let mac = &bytes[bytes.len() - 10..];
+    let ct = &bytes[10..bytes.len() - 10];
+
+    let mut km = [0u8; 34];
+    pbkdf2_hmac::<Sha1>(password.as_bytes(), salt, 1000, &mut km);
+    let enc_key = &km[0..16];
+    let mac_key = &km[16..32];
+    if marker != &km[32..34] {
+        return Err("password ekspor tidak cocok (verifier EncX berbeda)".into());
+    }
+
+    let mut hmac_ctx = <Hmac<Sha1> as Mac>::new_from_slice(mac_key)
+        .map_err(|_| "gagal menyiapkan HMAC".to_string())?;
+    hmac_ctx.update(ct);
+    let tag = hmac_ctx.finalize().into_bytes();
+    if &tag[..10] != mac {
+        return Err("pemeriksaan integritas HMAC gagal".into());
+    }
+
+    let cipher = Aes128::new(GenericArray::from_slice(enc_key));
+    let mut plain = Vec::with_capacity(ct.len());
+    for (i, chunk) in ct.chunks(16).enumerate() {
+        let mut counter = [0u8; 16];
+        counter[..4].copy_from_slice(&(i as u32).wrapping_add(1).to_le_bytes());
+        let mut block = GenericArray::default();
+        block.copy_from_slice(&counter);
+        cipher.encrypt_block(&mut block);
+        for (j, byte) in chunk.iter().enumerate() {
+            plain.push(byte ^ block[j]);
+        }
+    }
+    Ok(decode_forti_secret_bytes(&plain))
+}
+
+fn resolve_forti_secret(
+    raw: Option<&str>,
+    export_password: Option<&str>,
+    label: &str,
+    conn_name: &str,
+    encrypted_seen: &mut bool,
+) -> Result<Option<String>, String> {
+    let Some(raw) = raw.map(str::trim).filter(|s| !s.is_empty()) else {
+        return Ok(None);
+    };
+    if is_encx_value(raw) {
+        *encrypted_seen = true;
+        let Some(password) = export_password else {
+            return Ok(None);
+        };
+        let plain = decrypt_forticlient_encx(raw, password).map_err(|e| {
+            format!(
+                "Gagal mendekripsi {label} koneksi FortiClient '{conn_name}': {e}. Periksa password ekspor FortiClient."
+            )
+        })?;
+        let plain = plain.trim_end_matches('\0').to_string();
+        return Ok(if plain.is_empty() { None } else { Some(plain) });
+    }
+    Ok(Some(raw.to_string()))
+}
+
+fn parse_forticlient_xml(content: &str, options: &ImportOptions<'_>) -> Result<ParsedImport, String> {
+    let doc = Document::parse(content).map_err(|e| format!("XML FortiClient tidak valid: {e}"))?;
+    let root = doc.root_element();
+    if root.tag_name().name() != "forticlient_configuration" {
+        return Err(format!(
+            "XML tidak dikenali: elemen root <{}> bukan <forticlient_configuration>",
+            root.tag_name().name()
+        ));
+    }
+    let vpn = xml_child(root, "vpn")
+        .ok_or_else(|| "Konfigurasi FortiClient tidak memiliki bagian <vpn>".to_string())?;
+    let mut warnings: Vec<String> = Vec::new();
+
+    let ipsec_names: Vec<String> = xml_child(vpn, "ipsecvpn")
+        .and_then(|n| xml_child(n, "connections"))
+        .map(|connections| {
+            connections
+                .children()
+                .filter(|n| n.is_element() && n.tag_name().name() == "connection")
+                .map(|conn| {
+                    xml_text(conn, "name")
+                        .filter(|s| !s.is_empty())
+                        .unwrap_or_else(|| "(tanpa nama)".to_string())
+                })
+                .collect()
+        })
+        .unwrap_or_default();
+    for name in &ipsec_names {
+        warnings.push(format!(
+            "Koneksi IPsec '{name}' dilewati; OpenConnect hanya mendukung SSL-VPN Fortinet."
+        ));
+    }
+
+    let Some(sslvpn) = xml_child(vpn, "sslvpn") else {
+        let detail = if ipsec_names.is_empty() {
+            ""
+        } else {
+            " (hanya ada koneksi IPsec)"
+        };
+        return Err(format!(
+            "Konfigurasi FortiClient tidak memiliki koneksi SSL-VPN{detail}"
+        ));
+    };
+
+    // FortiClient "preferred_dtls_tunnel" 0 berarti DTLS tidak diutamakan.
+    let preferred_dtls = xml_child(sslvpn, "options")
+        .and_then(|o| xml_text(o, "preferred_dtls_tunnel"))
+        .map(|v| v == "1")
+        .unwrap_or(false);
+    let default_no_dtls = !preferred_dtls;
+
+    let mut user_configs: HashMap<String, FortiUserConfig> = HashMap::new();
+    if let Some(uc) = xml_child(root, "user_configuration") {
+        for value in uc
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "value")
+        {
+            let key = value.attribute("key").unwrap_or("").trim();
+            let lower = key.to_ascii_lowercase();
+            let Some(pos) = lower.find("sslvpn\\tunnels\\") else {
+                continue;
+            };
+            let tunnel = key[pos + "sslvpn\\tunnels\\".len()..].trim().to_ascii_lowercase();
+            let name = value
+                .attribute("name")
+                .unwrap_or("")
+                .trim()
+                .to_ascii_lowercase();
+            let data = value.attribute("data").unwrap_or("").trim();
+            if data.is_empty() {
+                continue;
+            }
+            let entry = user_configs.entry(tunnel).or_default();
+            match name.as_str() {
+                "data1" => entry.data1 = Some(data.to_string()),
+                "data2" => entry.data2 = Some(data.to_string()),
+                _ => {}
+            }
+        }
+    }
+
+    let mut conns: Vec<FortiSslConnection> = Vec::new();
+    if let Some(connections) = xml_child(sslvpn, "connections") {
+        for conn in connections
+            .children()
+            .filter(|n| n.is_element() && n.tag_name().name() == "connection")
+        {
+            conns.push(FortiSslConnection {
+                name: xml_text(conn, "name").unwrap_or_default(),
+                description: xml_text(conn, "description").unwrap_or_default(),
+                server: xml_text(conn, "server").unwrap_or_default(),
+                username: xml_text(conn, "username").filter(|s| !s.is_empty()),
+                password: xml_text(conn, "password").filter(|s| !s.is_empty()),
+            });
+        }
+    }
+    if conns.is_empty() {
+        let detail = if ipsec_names.is_empty() {
+            ""
+        } else {
+            " (hanya ada koneksi IPsec)"
+        };
+        return Err(format!(
+            "Konfigurasi FortiClient tidak memiliki koneksi SSL-VPN{detail}"
+        ));
+    }
+
+    let export_password = options
+        .export_password
+        .map(str::trim)
+        .filter(|p| !p.is_empty());
+    let mut encrypted_seen = false;
+
+    struct PreparedForti {
+        option: ImportOption,
+        username: String,
+        password_raw: Option<String>,
+        no_dtls: bool,
+        gateway_error: Option<String>,
+    }
+
+    let mut prepared: Vec<PreparedForti> = Vec::with_capacity(conns.len());
+    for (index, conn) in conns.iter().enumerate() {
+        let display_name = if !conn.name.is_empty() {
+            conn.name.clone()
+        } else if !conn.description.is_empty() {
+            conn.description.clone()
+        } else {
+            format!("Koneksi {}", index + 1)
+        };
+        // Server koneksi lain yang tidak valid tidak boleh menghalangi impor
+        // koneksi yang dipilih; galat dilaporkan saat koneksi itu dipilih.
+        let (gateway, gateway_error) = match gateway_with_port(&conn.server, None) {
+            Ok(gateway) => (gateway, None),
+            Err(err) => {
+                let raw = conn.server.trim();
+                let fallback = if raw.is_empty() { "(server kosong)" } else { raw };
+                (fallback.to_string(), Some(err))
+            }
+        };
+        let reg = user_configs.get(&conn.name.trim().to_ascii_lowercase());
+        let username_raw = conn
+            .username
+            .as_deref()
+            .or_else(|| reg.and_then(|r| r.data1.as_deref()));
+        let username = resolve_forti_secret(
+            username_raw,
+            export_password,
+            "username",
+            &display_name,
+            &mut encrypted_seen,
+        )?
+        .unwrap_or_default();
+        let password_raw = conn
+            .password
+            .clone()
+            .or_else(|| reg.and_then(|r| r.data2.clone()));
+
+        prepared.push(PreparedForti {
+            option: ImportOption {
+                index,
+                name: display_name,
+                gateway,
+                username: username.clone(),
+            },
+            username,
+            password_raw,
+            no_dtls: default_no_dtls,
+            gateway_error,
+        });
+    }
+
+    let selected = options.connection.unwrap_or(0);
+    if selected >= prepared.len() {
+        return Err(format!(
+            "Koneksi FortiClient indeks {selected} tidak ditemukan (tersedia {} koneksi SSL-VPN)",
+            prepared.len()
+        ));
+    }
+    let chosen = &prepared[selected];
+    if let Some(err) = &chosen.gateway_error {
+        return Err(format!("Koneksi FortiClient '{}': {err}", chosen.option.name));
+    }
+    let password = resolve_forti_secret(
+        chosen.password_raw.as_deref(),
+        export_password,
+        "password tersimpan",
+        &chosen.option.name,
+        &mut encrypted_seen,
+    )?;
+
+    if encrypted_seen && export_password.is_none() {
+        warnings.push(
+            "Nilai EncX di konfigurasi FortiClient terenkripsi. Isi 'Password ekspor FortiClient' saat pratinjau untuk mendekripsi username/password tersimpan, atau lengkapi username/password lewat Edit Profil."
+                .to_string(),
+        );
+    }
+    if chosen.username.is_empty() {
+        warnings.push("Username belum diisi; lengkapi sebelum menghubungkan.".to_string());
+    }
+    warnings.push(
+        "Konfigurasi FortiClient tidak memuat daftar halaman internal; tambahkan domain atau subnet internal lewat Edit Profil sebelum menghubungkan."
+            .to_string(),
+    );
+
+    let profile = normalize_profile(VpnProfile {
+        id: String::new(),
+        name: chosen.option.name.clone(),
+        protocol: VpnProtocol::Fortinet,
+        gateway: chosen.option.gateway.clone(),
+        username: chosen.username.clone(),
+        server_cert: None,
+        authgroup: None,
+        no_dtls: chosen.no_dtls,
+        mtu: DEFAULT_MTU,
+        split_routes: Vec::new(),
+        internal_domains: Vec::new(),
+    })?;
+
+    let options_list: Vec<ImportOption> = prepared.into_iter().map(|p| p.option).collect();
+    let has_password = password.is_some();
+    Ok(ParsedImport {
+        preview: ImportPreview {
+            format: FORMAT_FORTICLIENT_XML.to_string(),
+            profile,
+            has_password,
+            warnings,
+            options: options_list,
+            selected_option: Some(selected),
+        },
+        password,
+    })
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -1694,5 +2140,225 @@ internal-domains = .example.co.id
         assert_eq!(parsed.password.as_deref(), Some("secret"));
         assert!(parsed.preview.has_password);
         assert!(!serde_json::to_string(&parsed.preview).unwrap().contains("secret"));
+    }
+
+    // Vektor uji EncX dibuat dengan password ekspor "12345678" dan salt tetap.
+    const ENCX_ALICE: &str = "EncX 0001020304050607A2F4D67AB27019A214FEBA01A602C1EC85";
+    const ENCX_PASS_S3CR3T: &str =
+        "EncX 08090A0B0C0D0E0F8E6F62EAF549D6FB7DCC175781870E9ED4280C785C4EB4E1";
+
+    fn forticlient_fixture() -> String {
+        format!(
+            r#"<?xml version="1.0" encoding="UTF-8" ?>
+<forticlient_configuration generatedby="FCT-7.4.3.6002" policy="" authentication="ABC">
+  <vpn>
+    <sslvpn>
+      <options>
+        <preferred_dtls_tunnel>0</preferred_dtls_tunnel>
+      </options>
+      <connections>
+        <connection>
+          <name>Kantor Pusat</name>
+          <description>VPN utama</description>
+          <server>vpn.example.co.id:10443</server>
+          <username><![CDATA[{ENCX_ALICE}]]></username>
+        </connection>
+        <connection>
+          <name>Cabang</name>
+          <description>VPN cabang</description>
+          <server>203.0.113.5:443</server>
+          <username>plain-user</username>
+          <password>plain-pass</password>
+        </connection>
+      </connections>
+    </sslvpn>
+    <ipsecvpn>
+      <connections>
+        <connection><name>IPsec Lama</name></connection>
+      </connections>
+    </ipsecvpn>
+  </vpn>
+  <user_configuration>
+    <value key="Sslvpn\Tunnels\Kantor Pusat" name="DATA1" type="1" data="{ENCX_ALICE}" enc="1" />
+    <value key="Sslvpn\Tunnels\Kantor Pusat" name="DATA2" type="1" data="{ENCX_PASS_S3CR3T}" enc="1" />
+    <value key="Sslvpn\Tunnels\Kantor Pusat" name="SavePass" type="4" data="1" />
+  </user_configuration>
+</forticlient_configuration>
+"#
+        )
+    }
+
+    #[test]
+    fn forticlient_encx_decrypts_utf8_and_utf16le_values() {
+        assert_eq!(
+            decrypt_forticlient_encx(ENCX_ALICE, "12345678").unwrap(),
+            "alice"
+        );
+        assert_eq!(
+            decrypt_forticlient_encx(ENCX_PASS_S3CR3T, "12345678").unwrap(),
+            "s3cr3t"
+        );
+        let wrong = decrypt_forticlient_encx(ENCX_ALICE, "salah").unwrap_err();
+        assert!(wrong.contains("password ekspor"), "{wrong}");
+        let not_hex = decrypt_forticlient_encx("EncX ZZ", "12345678").unwrap_err();
+        assert!(not_hex.contains("hex"), "{not_hex}");
+        let short = decrypt_forticlient_encx("EncX 0011", "12345678").unwrap_err();
+        assert!(short.contains("pendek"), "{short}");
+    }
+
+    #[test]
+    fn forticlient_xml_imports_selected_connection_with_password() {
+        let xml = forticlient_fixture();
+        let parsed = parse_import_with(
+            &xml,
+            &ImportOptions {
+                export_password: Some("12345678"),
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap();
+        let p = &parsed.preview;
+        assert_eq!(p.format, FORMAT_FORTICLIENT_XML);
+        assert_eq!(p.profile.name, "Kantor Pusat");
+        assert_eq!(p.profile.gateway, "vpn.example.co.id:10443");
+        assert_eq!(p.profile.protocol, VpnProtocol::Fortinet);
+        assert_eq!(p.profile.username, "alice");
+        assert!(p.profile.no_dtls);
+        assert!(p.profile.server_cert.is_none());
+        assert!(p.profile.split_routes.is_empty());
+        assert!(p.profile.internal_domains.is_empty());
+        assert!(p.has_password);
+        assert_eq!(parsed.password.as_deref(), Some("s3cr3t"));
+        assert_eq!(p.selected_option, Some(0));
+        assert_eq!(p.options.len(), 2);
+        assert_eq!(p.options[0].index, 0);
+        assert_eq!(p.options[0].name, "Kantor Pusat");
+        assert_eq!(p.options[0].username, "alice");
+        assert_eq!(p.options[1].index, 1);
+        assert_eq!(p.options[1].name, "Cabang");
+        assert_eq!(p.options[1].gateway, "203.0.113.5:443");
+        assert_eq!(p.options[1].username, "plain-user");
+        assert!(p.warnings.iter().any(|w| w.contains("IPsec Lama")), "{:?}", p.warnings);
+        assert!(p.warnings.iter().any(|w| w.contains("halaman internal")), "{:?}", p.warnings);
+        assert!(!p.warnings.iter().any(|w| w.contains("EncX")), "{:?}", p.warnings);
+
+        // Password VPN dan password ekspor tidak boleh ikut terserialisasi ke UI.
+        let json = serde_json::to_string(p).unwrap();
+        assert!(!json.contains("s3cr3t"), "{json}");
+        assert!(!json.contains("12345678"), "{json}");
+    }
+
+    #[test]
+    fn forticlient_xml_can_select_another_connection() {
+        let xml = forticlient_fixture();
+        let parsed = parse_import_with(
+            &xml,
+            &ImportOptions {
+                export_password: Some("12345678"),
+                connection: Some(1),
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(parsed.preview.profile.name, "Cabang");
+        assert_eq!(parsed.preview.profile.gateway, "203.0.113.5:443");
+        assert_eq!(parsed.preview.profile.username, "plain-user");
+        assert_eq!(parsed.preview.selected_option, Some(1));
+        assert_eq!(parsed.password.as_deref(), Some("plain-pass"));
+        assert!(parsed.preview.has_password);
+        assert!(!parsed.preview.warnings.iter().any(|w| w.contains("Username")));
+    }
+
+    #[test]
+    fn forticlient_xml_without_export_password_warns_and_leaves_username_empty() {
+        let xml = forticlient_fixture();
+        let parsed = parse_import_with(&xml, &ImportOptions::default()).unwrap();
+        assert_eq!(parsed.preview.profile.username, "");
+        assert!(!parsed.preview.has_password);
+        assert!(parsed.password.is_none());
+        assert!(parsed.preview.options[0].username.is_empty());
+        assert_eq!(parsed.preview.options[1].username, "plain-user");
+        assert!(parsed
+            .preview
+            .warnings
+            .iter()
+            .any(|w| w.contains("Password ekspor FortiClient") && w.contains("EncX")));
+        assert!(parsed.preview.warnings.iter().any(|w| w.contains("Username belum diisi")));
+    }
+
+    #[test]
+    fn forticlient_xml_wrong_password_and_invalid_selection_fail_clearly() {
+        let xml = forticlient_fixture();
+        let err = parse_import_with(
+            &xml,
+            &ImportOptions {
+                export_password: Some("salah"),
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("password ekspor"), "{err}");
+        assert!(err.contains("Kantor Pusat"), "{err}");
+        assert!(!err.contains("salah"), "{err}");
+
+        let err = parse_import_with(
+            &xml,
+            &ImportOptions {
+                export_password: Some("12345678"),
+                connection: Some(5),
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("indeks 5"), "{err}");
+        assert!(err.contains("2 koneksi"), "{err}");
+    }
+
+    #[test]
+    fn forticlient_xml_bad_server_only_blocks_its_own_connection() {
+        let xml = r#"<forticlient_configuration><vpn><sslvpn><connections>
+            <connection><name>Rusak</name><server>://</server><username>a</username></connection>
+            <connection><name>Sehat</name><server>vpn.example.com:10443</server><username>b</username></connection>
+        </connections></sslvpn></vpn></forticlient_configuration>"#;
+
+        let parsed = parse_import_with(
+            xml,
+            &ImportOptions {
+                connection: Some(1),
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap();
+        assert_eq!(parsed.preview.profile.name, "Sehat");
+        assert_eq!(parsed.preview.profile.gateway, "vpn.example.com:10443");
+        assert_eq!(parsed.preview.options[0].name, "Rusak");
+        assert_eq!(parsed.preview.options[0].gateway, "://");
+
+        let err = parse_import_with(
+            xml,
+            &ImportOptions {
+                connection: Some(0),
+                ..ImportOptions::default()
+            },
+        )
+        .unwrap_err();
+        assert!(err.contains("Rusak"), "{err}");
+    }
+
+    #[test]
+    fn forticlient_xml_rejects_wrong_root_and_missing_sslvpn() {
+        let err = parse_import("<root><vpn /></root>", None).unwrap_err();
+        assert!(err.contains("bukan <forticlient_configuration>"), "{err}");
+
+        let err = parse_import(
+            "<forticlient_configuration><vpn><ipsecvpn><connections><connection><name>P</name></connection></connections></ipsecvpn></vpn></forticlient_configuration>",
+            None,
+        )
+        .unwrap_err();
+        assert!(err.contains("SSL-VPN"), "{err}");
+        assert!(err.contains("IPsec"), "{err}");
+
+        let err = parse_import("<forticlient_configuration><vpn>", None).unwrap_err();
+        assert!(err.contains("tidak valid"), "{err}");
     }
 }

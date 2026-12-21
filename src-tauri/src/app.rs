@@ -15,7 +15,7 @@ use crate::allowlist::{
 };
 use crate::credentials::CredentialStore;
 use crate::engine::{SessionSpec, StatusObserver, VpnEngine};
-use crate::importers::parse_import;
+use crate::importers::{parse_import_with, ImportOptions};
 use crate::models::{
     AppInfo, Bootstrap, ConnectionPhase, ImportCommitResult, ImportPreview, LogEntry,
     ProfileListItem, VpnProfile, VpnStatus,
@@ -288,8 +288,21 @@ impl AppState {
         Ok(())
     }
 
-    pub fn preview_import(&self, content: &str, hint: Option<&str>) -> Result<ImportPreview, String> {
-        let parsed = parse_import(content, hint)?;
+    pub fn preview_import(
+        &self,
+        content: &str,
+        hint: Option<&str>,
+        export_password: Option<&str>,
+        connection: Option<usize>,
+    ) -> Result<ImportPreview, String> {
+        let parsed = parse_import_with(
+            content,
+            &ImportOptions {
+                hint,
+                export_password,
+                connection,
+            },
+        )?;
         Ok(parsed.preview)
     }
 
@@ -297,9 +310,18 @@ impl AppState {
         &self,
         content: &str,
         hint: Option<&str>,
+        export_password: Option<&str>,
+        connection: Option<usize>,
         save_password: bool,
     ) -> Result<ImportCommitResult, String> {
-        let parsed = parse_import(content, hint)?;
+        let parsed = parse_import_with(
+            content,
+            &ImportOptions {
+                hint,
+                export_password,
+                connection,
+            },
+        )?;
         let profile = normalize_profile(parsed.preview.profile)?;
         let saved = self.lock_profiles().upsert(profile)?;
 
@@ -794,7 +816,7 @@ password = rahasia-impor
 trusted-cert = 00112233445566778899aabbccddeeff00112233445566778899aabbccddeeff
 set-routes = 1
 ";
-        let preview = h.state.preview_import(config, Some("vpn.conf")).unwrap();
+        let preview = h.state.preview_import(config, Some("vpn.conf"), None, None).unwrap();
         assert_eq!(preview.format, "openfortivpn-config");
         assert!(preview.has_password);
         assert_eq!(preview.profile.gateway, "vpn.example.com:10443");
@@ -810,7 +832,7 @@ set-routes = 1
         // Profil hasil pratinjau belum tersimpan.
         assert!(h.state.list_profiles().is_empty());
 
-        let result = h.state.import_profile(config, Some("vpn.conf"), true).unwrap();
+        let result = h.state.import_profile(config, Some("vpn.conf"), None, None, true).unwrap();
         assert_eq!(result.format, "openfortivpn-config");
         assert!(result.has_password_imported);
         assert!(result.item.has_saved_password);
@@ -834,7 +856,7 @@ set-routes = 1
 
         // Impor tanpa menyimpan password, juga dengan hint CLI.
         let cli = "openfortivpn vpn-lain.example.com:443 -u budi -p rahasia-cli";
-        let result = h.state.import_profile(cli, None, false).unwrap();
+        let result = h.state.import_profile(cli, None, None, None, false).unwrap();
         assert_eq!(result.format, "openfortivpn-cli");
         assert!(!result.has_password_imported);
         assert!(!result.item.has_saved_password);
@@ -848,8 +870,79 @@ set-routes = 1
     #[test]
     fn preview_import_rejects_garbage() {
         let h = Harness::new(true, false);
-        let err = h.state.preview_import("halo dunia", None).unwrap_err();
+        let err = h.state.preview_import("halo dunia", None, None, None).unwrap_err();
         assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn forticlient_xml_import_decrypts_with_export_password_and_saves_vpn_password() {
+        let h = Harness::new(true, false);
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" ?>
+<forticlient_configuration generatedby="FCT-7.4.3.6002">
+  <vpn><sslvpn><connections>
+    <connection>
+      <name>Kantor Pusat</name>
+      <server>vpn.example.co.id:10443</server>
+      <username><![CDATA[EncX 0001020304050607A2F4D67AB27019A214FEBA01A602C1EC85]]></username>
+    </connection>
+    <connection>
+      <name>Cabang</name>
+      <server>203.0.113.5:443</server>
+      <username>plain-user</username>
+    </connection>
+  </connections></sslvpn></vpn>
+  <user_configuration>
+    <value key="Sslvpn\Tunnels\Kantor Pusat" name="DATA2" type="1" data="EncX 08090A0B0C0D0E0F8E6F62EAF549D6FB7DCC175781870E9ED4280C785C4EB4E1" enc="1" />
+  </user_configuration>
+</forticlient_configuration>"#;
+
+        let preview = h
+            .state
+            .preview_import(xml, Some("vpn.conf"), Some("12345678"), None)
+            .unwrap();
+        assert_eq!(preview.format, "forticlient-xml");
+        assert_eq!(preview.selected_option, Some(0));
+        assert_eq!(preview.options.len(), 2);
+        assert_eq!(preview.profile.username, "alice");
+        assert!(preview.has_password);
+        let preview_json = serde_json::to_string(&preview).unwrap();
+        assert!(!preview_json.contains("s3cr3t"), "{preview_json}");
+        assert!(!preview_json.contains("12345678"), "{preview_json}");
+
+        let err = h
+            .state
+            .preview_import(xml, Some("vpn.conf"), Some("salah"), None)
+            .unwrap_err();
+        assert!(err.contains("password ekspor"), "{err}");
+
+        let result = h
+            .state
+            .import_profile(xml, Some("vpn.conf"), Some("12345678"), Some(0), true)
+            .unwrap();
+        assert_eq!(result.format, "forticlient-xml");
+        assert!(result.has_password_imported);
+        assert!(result.item.has_saved_password);
+        assert_eq!(result.item.profile.username, "alice");
+        assert_eq!(
+            h.credentials
+                .get_password(&result.item.profile.id)
+                .unwrap()
+                .as_deref(),
+            Some("s3cr3t")
+        );
+        let json = fs::read_to_string(&h.state.paths().profiles_path).unwrap();
+        assert!(!json.contains("s3cr3t"), "{json}");
+        assert!(!json.contains("12345678"), "{json}");
+
+        // Koneksi lain dapat dipilih dan tidak punya password tersimpan.
+        let result = h
+            .state
+            .import_profile(xml, Some("vpn.conf"), Some("12345678"), Some(1), true)
+            .unwrap();
+        assert_eq!(result.item.profile.name, "Cabang");
+        assert!(!result.has_password_imported);
+        assert!(!result.item.has_saved_password);
+        assert_eq!(h.state.list_profiles().len(), 2);
     }
 
     #[test]
