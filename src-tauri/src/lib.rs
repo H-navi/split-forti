@@ -2,6 +2,7 @@
 
 pub mod allowlist;
 pub mod credentials;
+pub mod engine;
 pub mod importers;
 pub mod log_parser;
 pub mod models;

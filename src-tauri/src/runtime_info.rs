@@ -25,6 +25,8 @@ pub struct RuntimeInfo {
     pub route_count: usize,
     /// `true` bila wrapper terpaksa memasang rute dummy `192.0.2.1/32`.
     pub dummy_route: bool,
+    /// Pesan kesalahan dari wrapper (mis. `routes_file_missing`), bila ada.
+    pub error: Option<String>,
 }
 
 impl RuntimeInfo {
@@ -43,6 +45,7 @@ impl RuntimeInfo {
         let mut mtu: Option<u16> = None;
         let mut route_count: Option<usize> = None;
         let mut dummy_route = false;
+        let mut error: Option<String> = None;
 
         for (idx, raw_line) in content.lines().enumerate() {
             let line_no = idx + 1;
@@ -125,6 +128,11 @@ impl RuntimeInfo {
                     dummy_route = parse_flag(value)
                         .ok_or_else(|| format!("Baris {line_no}: dummy_route '{value}' tidak valid"))?;
                 }
+                "error" => {
+                    if !value.is_empty() {
+                        error = Some(value.to_string());
+                    }
+                }
                 _ => {
                     // Field masa depan / tambahan: abaikan.
                 }
@@ -164,6 +172,7 @@ impl RuntimeInfo {
             internal_ip4_mtu: mtu,
             route_count: route_count.unwrap_or(0),
             dummy_route,
+            error,
         })
     }
 

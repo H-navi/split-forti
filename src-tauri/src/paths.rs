@@ -26,6 +26,19 @@ pub fn apply_no_window(cmd: &mut Command) {
     }
 }
 
+/// Seperti [`apply_no_window`] untuk `tokio::process::Command`.
+pub fn apply_no_window_tokio(cmd: &mut tokio::process::Command) {
+    #[cfg(windows)]
+    {
+        const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+        cmd.creation_flags(CREATE_NO_WINDOW);
+    }
+    #[cfg(not(windows))]
+    {
+        let _ = cmd;
+    }
+}
+
 /// Direktori konfigurasi dan runtime aplikasi.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AppPaths {
