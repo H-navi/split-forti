@@ -389,6 +389,25 @@
     </div>
   </div>
 
+  <!-- ============================ MODAL: ELEVASI ADMINISTRATOR ============================ -->
+  <div class="modal-backdrop hidden" id="modal-elevation" role="dialog" aria-modal="true" aria-labelledby="elevation-title">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="elevation-title">Jalankan sebagai Administrator?</h3>
+      </div>
+      <div class="modal-body">
+        <p>SplitForti memerlukan hak <strong>Administrator</strong> untuk membuat adapter Wintun, mengatur rute internal, dan menerapkan aturan NRPT (DNS).</p>
+        <p class="muted">Aplikasi akan ditutup lalu dibuka ulang sebagai Administrator. Windows akan menampilkan konfirmasi UAC. Anda juga dapat melanjutkan tanpa Administrator untuk mengelola profil dan allowlist.</p>
+        <div id="elevation-error" class="alert error hidden" role="alert"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" id="btn-elevation-exit">Keluar</button>
+        <button type="button" class="btn ghost" id="btn-elevation-later">Lanjut Tanpa Administrator</button>
+        <button type="button" class="btn primary" id="btn-elevation-run">Jalankan sebagai Administrator</button>
+      </div>
+    </div>
+  </div>
+
   <!-- ============================ MODAL: KONFIRMASI ============================ -->
   <div class="modal-backdrop hidden" id="modal-confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal modal-sm">

@@ -7,6 +7,7 @@
 pub mod allowlist;
 pub mod app;
 pub mod credentials;
+pub mod elevation;
 pub mod engine;
 pub mod importers;
 pub mod log_parser;
@@ -382,6 +383,34 @@ fn get_app_info(app: State<'_, TauriApp>) -> AppInfo {
     app.inner.app_info()
 }
 
+/// Jalankan ulang aplikasi sebagai Administrator (memicu UAC). Proses saat ini
+/// akan keluar setelah proses baru berhasil dibuat; proses baru menunggu PID
+/// lama berhenti sebelum inisialisasi Tauri/single-instance.
+#[tauri::command]
+async fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
+    if is_elevated() {
+        return Ok(());
+    }
+    tauri::async_runtime::spawn_blocking(elevation::relaunch_elevated)
+        .await
+        .map_err(|e| format!("Gagal menjalankan ulang sebagai Administrator: {e}"))??;
+    if let Some(managed) = app.try_state::<TauriApp>() {
+        managed.exiting.store(true, Ordering::SeqCst);
+    }
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        tokio::time::sleep(Duration::from_millis(180)).await;
+        handle.exit(0);
+    });
+    Ok(())
+}
+
+/// Keluar dari aplikasi dengan pembersihan sesi singkat (dipakai dialog awal).
+#[tauri::command]
+fn exit_app(app: AppHandle) {
+    request_quit(&app);
+}
+
 /// Jalankan aplikasi Tauri SplitForti.
 pub fn run() {
     tauri::Builder::default()
@@ -423,6 +452,8 @@ pub fn run() {
             get_logs,
             clear_logs,
             get_app_info,
+            relaunch_as_admin,
+            exit_app,
         ])
         .run(tauri::generate_context!())
         .expect("gagal menjalankan aplikasi SplitForti");

@@ -704,6 +704,19 @@ textarea:focus-visible {
   font-weight: 700;
 }
 
+.banner-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-top: 4px;
+}
+
+.banner-actions .btn {
+  min-height: 32px;
+  padding: 5px 12px;
+  font-size: 12.5px;
+}
+
 .alert {
   padding: 11px 14px;
   border-radius: 11px;

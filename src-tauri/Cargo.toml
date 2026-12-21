@@ -13,8 +13,9 @@ path = "src/lib.rs"
 crate-type = ["rlib"]
 
 # main.rs hanya memanggil splitforti_lib::run() tanpa unit test.
-# `test = false` mencegah cargo test menjalankan harness bin yang ber-manifest
-# requireAdministrator (gagal dengan os error 740 di shell non-elevated).
+# `test = false` mencegah cargo test menjalankan harness bin yang memuat
+# manifest aplikasi; manifest kini `asInvoker`, tetapi tes tetap tidak perlu
+# menjalankan binary utama.
 [[bin]]
 name = "splitforti"
 path = "src/main.rs"
@@ -38,7 +39,7 @@ url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_System_Threading", "Win32_UI_Shell", "Win32_UI_WindowsAndMessaging"] }
 
 [build-dependencies]
 embed-resource = "3"

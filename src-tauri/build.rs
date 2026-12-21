@@ -1,12 +1,12 @@
 fn main() {
     // Resource dasar (ikon + version info) disematkan ke semua target oleh tauri-build,
-    // tetapi tanpa manifest agar binary test tidak ikut meminta elevasi Administrator.
+    // tetapi tanpa manifest agar binary test tidak ikut memuat manifest aplikasi.
     let windows = tauri_build::WindowsAttributes::new_without_app_manifest();
     tauri_build::try_build(tauri_build::Attributes::new().windows_attributes(windows))
         .expect("gagal menjalankan tauri-build");
 
-    // Manifest `requireAdministrator` hanya disematkan ke binary utama `splitforti`.
-    // Dengan begitu `cargo test` tetap bisa dijalankan dari shell non-elevated.
+    // Manifest aplikasi (`asInvoker`; elevasi lewat konfirmasi saat dibuka)
+    // hanya disematkan ke binary utama `splitforti`.
     println!("cargo:rerun-if-changed=app.manifest");
     if std::env::var("CARGO_CFG_TARGET_OS").as_deref() == Ok("windows") {
         let out_dir = std::path::PathBuf::from(std::env::var("OUT_DIR").unwrap());

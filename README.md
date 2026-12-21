@@ -14,7 +14,7 @@ Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build 
 - **Profil tersimpan** di `%APPDATA%\SplitForti\profiles.json`, dengan penulisan atomik.
 - **Sidecar OpenConnect terbundel** (OpenConnect 9.21 + DLL + `wintun.dll` + `vpnc-script-win.js`), tanpa FortiClient dan tanpa WSL.
 - **System tray**, modal OTP, menu **Allowlist** global dengan pratinjau, konsol log, dan status koneksi real-time.
-- **UAC**: executable meminta hak Administrator agar dapat membuat adapter Wintun, rute, dan aturan NRPT.
+- **UAC**: executable dibuka dengan manifest `asInvoker`; saat aplikasi dibuka muncul dialog konfirmasi **Jalankan sebagai Administrator?**. Bila dipilih, aplikasi dijalankan ulang lewat UAC (`runas`) agar dapat membuat adapter Wintun, rute, dan aturan NRPT. Anda juga dapat lanjut tanpa Administrator untuk mengelola profil/allowlist.
 
 ## Mulai cepat
 
@@ -27,7 +27,7 @@ Prasyarat untuk membangun dari source:
 - (opsional) Tauri CLI v2 untuk membuat installer: `cargo install tauri-cli --version "^2" --locked`
 
 ```powershell
-# jalankan dalam mode pengembangan (binary meminta UAC)
+# jalankan dalam mode pengembangan (konfirmasi Administrator muncul di aplikasi)
 cargo run --manifest-path src-tauri/Cargo.toml
 
 # atau membuat installer NSIS
@@ -40,7 +40,7 @@ Menjalankan pengujian:
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. Jalankan aplikasi hasil build, setujui prompt UAC, lalu:
+Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. Jalankan aplikasi hasil build, klik **Jalankan sebagai Administrator** pada dialog konfirmasi saat aplikasi dibuka lalu setujui prompt UAC (atau pilih **Lanjut Tanpa Administrator** untuk sekadar mengelola profil/allowlist), lalu:
 
 1. Klik **Impor Konfigurasi** dan pilih berkas konfigurasi `openfortivpn`/`openconnect` atau ekspor XML `FortiClient`, atau klik **Baru**. Untuk XML FortiClient multi-koneksi, klik **Pratinjau** lalu **Impor Semua Koneksi (N)**.
 2. Buka menu **Allowlist** dan isi daftar halaman internal global (satu entri per baris), misalnya:
@@ -81,7 +81,7 @@ Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `
 └── src-tauri/
     ├── Cargo.toml
     ├── build.rs
-    ├── app.manifest              # requireAdministrator
+    ├── app.manifest              # asInvoker; elevasi lewat konfirmasi saat dibuka
     ├── tauri.conf.json
     ├── capabilities/default.json
     ├── icons/
@@ -97,7 +97,7 @@ Folder referensi `/docs/` dan `/paket-openconnect-split/` tidak dilacak Git (lih
 
 ## Keamanan dan batasan
 
-- Aplikasi harus berjalan sebagai Administrator (manifest UAC) dan memeriksa elevasi sebelum menghubungkan.
+- Aplikasi menanyakan konfirmasi Administrator saat dibuka; tanpa hak Administrator, koneksi VPN ditolak oleh preflight (elevasi diperiksa sebelum menghubungkan).
 - Hanya IPv4 yang didukung untuk rute split dan DNS internal. IPv6 dari server dinonaktifkan pada adapter VPN agar tidak mengambil alih default route.
 - Server certificate pin sangat disarankan. Tanpa pin, `openconnect` memakai validasi CA sistem.
 - Domain internal membutuhkan DNS internal yang dikirim server VPN. Jika server tidak mengirim DNS dan tidak ada IP/CIDR, koneksi dianggap gagal (tidak pernah jatuh diam-diam ke full tunnel).

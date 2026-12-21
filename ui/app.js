@@ -65,6 +65,7 @@
     promptBusy: false,
     lastShownError: null,
     lastWarningsKey: null,
+    elevationPromptShown: false,
   };
 
   let pendingStatus = null;
@@ -319,6 +320,80 @@
     }
   }
 
+  /* -------------------------------------------------------------- elevasi */
+
+  function clearElevationError() {
+    const errorEl = $('elevation-error');
+    if (!errorEl) return;
+    errorEl.textContent = '';
+    errorEl.classList.add('hidden');
+  }
+
+  function showElevationError(message) {
+    const errorEl = $('elevation-error');
+    if (!errorEl) {
+      toast('error', message);
+      return;
+    }
+    errorEl.textContent = message;
+    errorEl.classList.remove('hidden');
+  }
+
+  function maybeShowElevationPrompt() {
+    if (state.elevationPromptShown) return;
+    const info = state.appInfo;
+    if (!info || info.is_elevated || !tauri) return;
+    state.elevationPromptShown = true;
+    clearElevationError();
+    openModal('modal-elevation', $('btn-elevation-run'));
+  }
+
+  async function handleElevationRun() {
+    clearElevationError();
+    const runBtn = $('btn-elevation-run');
+    const laterBtn = $('btn-elevation-later');
+    const exitBtn = $('btn-elevation-exit');
+    setButtonBusy(runBtn, true, 'Menjalankan ulang…');
+    if (laterBtn) laterBtn.disabled = true;
+    if (exitBtn) exitBtn.disabled = true;
+    try {
+      await invoke('relaunch_as_admin');
+      // Proses lama akan segera berakhir; biarkan tombol dalam keadaan sibuk.
+    } catch (err) {
+      setButtonBusy(runBtn, false);
+      if (laterBtn) laterBtn.disabled = false;
+      if (exitBtn) exitBtn.disabled = false;
+      showElevationError(errMessage(err));
+    }
+  }
+
+  function handleElevationLater() {
+    clearElevationError();
+    hideModal('modal-elevation');
+  }
+
+  async function handleElevationExit() {
+    clearElevationError();
+    const exitBtn = $('btn-elevation-exit');
+    setButtonBusy(exitBtn, true, 'Keluar…');
+    try {
+      await invoke('exit_app');
+    } catch (err) {
+      setButtonBusy(exitBtn, false);
+      showElevationError(errMessage(err));
+    }
+  }
+
+  async function handleBannerElevation(button) {
+    setButtonBusy(button, true, 'Menjalankan ulang…');
+    try {
+      await invoke('relaunch_as_admin');
+    } catch (err) {
+      setButtonBusy(button, false);
+      toast('error', errMessage(err));
+    }
+  }
+
   /* -------------------------------------------------------------- navigation */
 
   function switchTab(tab) {
@@ -413,7 +488,7 @@
 
       if (!info.is_elevated) {
         items.push(
-          'SplitForti tidak berjalan sebagai Administrator. Tutup lalu jalankan ulang aplikasi sebagai Administrator agar rute dan aturan DNS dapat diterapkan.',
+          'SplitForti tidak berjalan sebagai Administrator. Klik "Jalankan sebagai Administrator" atau jalankan ulang aplikasi sebagai Administrator agar rute dan aturan DNS dapat diterapkan.',
         );
       }
       if (!info.resources_ready) {
@@ -435,10 +510,21 @@
     const banner = $('global-banner');
     if (items.length > 0) {
       banner.className = 'banner' + (level === 'error' ? ' error' : '');
-      banner.replaceChildren(
+      const children = [
         el('strong', { text: level === 'error' ? 'Perhatian' : 'Peringatan' }),
         ...items.map((text) => el('span', { text: text })),
-      );
+      ];
+      if (info && !info.is_elevated && tauri) {
+        const elevateBtn = el('button', {
+          type: 'button',
+          class: 'btn primary',
+          id: 'btn-banner-elevate',
+          text: 'Jalankan sebagai Administrator',
+        });
+        elevateBtn.addEventListener('click', () => handleBannerElevation(elevateBtn));
+        children.push(el('div', { class: 'banner-actions' }, [elevateBtn]));
+      }
+      banner.replaceChildren(...children);
     } else {
       banner.className = 'banner hidden';
       banner.replaceChildren();
@@ -1760,6 +1846,11 @@
     $('confirm-ok').addEventListener('click', handleConfirmOk);
     $('confirm-cancel').addEventListener('click', closeConfirm);
 
+    // Modal elevasi Administrator saat aplikasi dibuka
+    $('btn-elevation-run').addEventListener('click', handleElevationRun);
+    $('btn-elevation-later').addEventListener('click', handleElevationLater);
+    $('btn-elevation-exit').addEventListener('click', handleElevationExit);
+
     // Tutup modal lewat tombol ber-atribut data-close-modal
     document.querySelectorAll('[data-close-modal]').forEach((btn) => {
       btn.addEventListener('click', () => hideModal(btn.dataset.closeModal));
@@ -1897,6 +1988,7 @@
       renderAll();
       toast('error', 'Gagal memuat data awal: ' + errMessage(err));
     }
+    maybeShowElevationPrompt();
   }
 
   if (document.readyState === 'loading') {
