@@ -264,4 +264,15 @@ mod tests {
         );
         assert_eq!(first_version_line("", "   "), None);
     }
+
+    #[test]
+    fn bundled_resources_are_complete() {
+        let root = Path::new(env!("CARGO_MANIFEST_DIR")).join("resources");
+        let rp = ResourcePaths::from_root(&root);
+        assert!(rp.is_ready(), "resource sidecar tidak lengkap di {}", root.display());
+        assert!(rp.openconnect_exe.is_file());
+        assert!(rp.base_script.is_file());
+        assert!(rp.wintun_dll.is_file());
+        assert!(rp.wrapper_script.is_file());
+    }
 }
