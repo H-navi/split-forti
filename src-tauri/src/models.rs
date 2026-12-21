@@ -108,11 +108,13 @@ pub struct VpnProfile {
     pub no_dtls: bool,
     #[serde(default = "default_mtu")]
     pub mtu: u16,
-    /// CIDR IPv4 kanonik, mis. `10.0.0.0/8` atau `10.1.2.3/32`.
-    #[serde(default)]
+    /// Allowlist hasil impor (pratinjau). Allowlist aktif kini global di
+    /// [`Bootstrap::allowlist`]; field ini hanya diisi pada pratinjau impor dan
+    /// dibaca dari `profiles.json` lama saat migrasi.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub split_routes: Vec<String>,
-    /// Domain NRPT: exact `gitlab.example.com` atau suffix `.example.com`.
-    #[serde(default)]
+    /// Domain NRPT hasil impor / data lama (lihat catatan `split_routes`).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub internal_domains: Vec<String>,
 }
 
@@ -140,6 +142,17 @@ pub struct AllowlistPreview {
     pub routes: Vec<String>,
     pub domains: Vec<String>,
     pub errors: Vec<String>,
+}
+
+impl AllowlistPreview {
+    /// Allowlist kanonik tanpa error (mis. dibaca dari penyimpanan).
+    pub fn from_lists(routes: Vec<String>, domains: Vec<String>) -> Self {
+        Self {
+            routes,
+            domains,
+            errors: Vec::new(),
+        }
+    }
 }
 
 /// Fase koneksi engine.
@@ -247,6 +260,15 @@ pub struct ImportCommitResult {
     pub has_password_imported: bool,
 }
 
+/// Hasil impor semua koneksi sekaligus (mis. seluruh koneksi SSL-VPN FortiClient).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportAllResult {
+    pub format: String,
+    pub items: Vec<ProfileListItem>,
+    pub warnings: Vec<String>,
+    pub passwords_imported: usize,
+}
+
 /// Informasi aplikasi untuk UI.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct AppInfo {
@@ -268,4 +290,7 @@ pub struct Bootstrap {
     pub status: VpnStatus,
     pub logs: Vec<LogEntry>,
     pub app_info: AppInfo,
+    /// Allowlist global yang berlaku untuk semua profil.
+    #[serde(default)]
+    pub allowlist: AllowlistPreview,
 }

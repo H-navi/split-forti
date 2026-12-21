@@ -92,6 +92,74 @@ fn mask_u32(prefix: u8) -> u32 {
     }
 }
 
+/// Parse pola IPv4 dengan wildcard di akhir: `10.*`, `192.168.*`,
+/// `10.1.2.*`, atau `10.*.*.*`.
+///
+/// Mengembalikan `None` bila input bukan pola wildcard IPv4 (mis. wildcard
+/// domain `*.example.com`).
+fn parse_ipv4_wildcard(entry: &str) -> Option<Result<Ipv4Net, String>> {
+    if !entry.contains('*') {
+        return None;
+    }
+    let first = entry.chars().next()?;
+    if !first.is_ascii_digit() {
+        return None;
+    }
+    if !entry
+        .chars()
+        .all(|c| c.is_ascii_digit() || c == '.' || c == '*')
+    {
+        return None;
+    }
+    let parts: Vec<&str> = entry.split('.').collect();
+    if parts.len() > 4 {
+        return Some(Err(format!(
+            "pola IPv4 '{entry}' maksimal 4 oktet, mis. 10.* atau 192.168.*"
+        )));
+    }
+    let mut octets = [0u8; 4];
+    let mut wildcard_started = false;
+    let mut numeric_count = 0usize;
+    for (i, part) in parts.iter().enumerate() {
+        if *part == "*" {
+            wildcard_started = true;
+            continue;
+        }
+        if part.is_empty() {
+            return Some(Err(format!("pola IPv4 '{entry}' memiliki oktet kosong")));
+        }
+        if wildcard_started {
+            return Some(Err(format!(
+                "wildcard IPv4 '{entry}' hanya boleh di bagian akhir, mis. 10.* atau 192.168.*"
+            )));
+        }
+        if !part.chars().all(|c| c.is_ascii_digit()) {
+            return Some(Err(format!("pola IPv4 '{entry}' tidak valid")));
+        }
+        let value: u16 = match part.parse() {
+            Ok(v) => v,
+            Err(_) => return Some(Err(format!("oktet '{part}' pada '{entry}' tidak valid"))),
+        };
+        if value > 255 {
+            return Some(Err(format!(
+                "oktet '{part}' pada '{entry}' di luar rentang 0..=255"
+            )));
+        }
+        octets[i] = value as u8;
+        numeric_count += 1;
+    }
+    if !wildcard_started {
+        return None;
+    }
+    if numeric_count == 0 {
+        return Some(Err(format!(
+            "pola IPv4 '{entry}' membutuhkan minimal satu oktet angka"
+        )));
+    }
+    let prefix = (numeric_count * 8) as u8;
+    Some(Ipv4Net::new(Ipv4Addr::from(octets), prefix))
+}
+
 /// Parse teks allowlist (satu entri per baris, `#` komentar).
 ///
 /// Kesalahan tidak menghentikan parsing baris lain; semuanya dikumpulkan di
@@ -125,17 +193,6 @@ pub fn parse_allowlist_text(text: &str) -> AllowlistPreview {
         }
     }
     preview
-}
-
-/// Terapkan teks allowlist ke profil. Gagal bila ada satu saja entri salah.
-pub fn set_allowlist_from_text(profile: &mut VpnProfile, text: &str) -> Result<(), String> {
-    let preview = parse_allowlist_text(text);
-    if !preview.errors.is_empty() {
-        return Err(preview.errors.join("\n"));
-    }
-    profile.split_routes = preview.routes;
-    profile.internal_domains = preview.domains;
-    Ok(())
 }
 
 fn strip_line_comment(line: &str) -> &str {
@@ -196,6 +253,11 @@ fn parse_allowlist_entry(raw: &str) -> Result<ParsedEntry, String> {
             }
             None => Err(format!("URL '{entry}' tidak memiliki host")),
         };
+    }
+
+    // Pola IPv4 wildcard: 10.*, 192.168.*, 10.1.2.*
+    if let Some(result) = parse_ipv4_wildcard(entry) {
+        return result.map(ParsedEntry::Route);
     }
 
     // Wildcard suffix: *.example.com
@@ -315,6 +377,9 @@ fn normalize_route_entry(input: &str) -> Result<Ipv4Net, String> {
             ParsedEntry::Domain(_) => Err(format!("'{entry}' adalah domain, bukan IP/CIDR")),
         };
     }
+    if let Some(result) = parse_ipv4_wildcard(entry) {
+        return result;
+    }
     if entry.contains('/') {
         return Ipv4Net::parse(entry);
     }
@@ -354,7 +419,11 @@ fn normalize_internal_domain_entry(input: &str) -> Result<String, String> {
         let domain = normalize_domain(rest)?;
         return Ok(format!(".{domain}"));
     }
-    if entry.contains('/') || entry.parse::<Ipv4Addr>().is_ok() || looks_like_ipv4(entry) {
+    if entry.contains('/')
+        || entry.parse::<Ipv4Addr>().is_ok()
+        || looks_like_ipv4(entry)
+        || parse_ipv4_wildcard(entry).is_some()
+    {
         return Err(format!("'{entry}' adalah IP/CIDR, bukan domain"));
     }
     let host = if let Some((host, port)) = entry.split_once(':') {
@@ -506,16 +575,16 @@ pub struct EffectiveAllowlist {
     pub domains: Vec<String>,
 }
 
-/// Ambil allowlist dari profil yang sudah dinormalisasi.
-pub fn connect_allowlist(profile: &VpnProfile) -> Result<EffectiveAllowlist, String> {
+/// Ambil allowlist global yang sudah dinormalisasi.
+pub fn connect_allowlist(allowlist: &AllowlistPreview) -> Result<EffectiveAllowlist, String> {
     let mut out = EffectiveAllowlist::default();
-    for raw in &profile.split_routes {
+    for raw in &allowlist.routes {
         let route = normalize_route_entry(raw).map_err(|e| format!("Rute '{raw}' tidak valid: {e}"))?;
         if !out.routes.contains(&route) {
             out.routes.push(route);
         }
     }
-    for raw in &profile.internal_domains {
+    for raw in &allowlist.domains {
         let domain = normalize_internal_domain_entry(raw)
             .map_err(|e| format!("Domain internal '{raw}' tidak valid: {e}"))?;
         if !out.domains.contains(&domain) {
@@ -525,8 +594,11 @@ pub fn connect_allowlist(profile: &VpnProfile) -> Result<EffectiveAllowlist, Str
     Ok(out)
 }
 
-/// Validasi tambahan sebelum membuka koneksi.
-pub fn validate_for_connect(profile: &VpnProfile) -> Result<EffectiveAllowlist, String> {
+/// Validasi tambahan sebelum membuka koneksi (memakai allowlist global).
+pub fn validate_for_connect(
+    profile: &VpnProfile,
+    allowlist: &AllowlistPreview,
+) -> Result<EffectiveAllowlist, String> {
     if profile.name.trim().is_empty() {
         return Err("Nama profil wajib diisi".into());
     }
@@ -538,20 +610,22 @@ pub fn validate_for_connect(profile: &VpnProfile) -> Result<EffectiveAllowlist, 
         return Err(format!("MTU tidak valid (harus {MIN_MTU}..={MAX_MTU})"));
     }
     normalize_server_cert(profile.server_cert.as_deref())?;
-    let allowlist = connect_allowlist(profile)?;
-    if allowlist.routes.is_empty() && allowlist.domains.is_empty() {
+    let effective = connect_allowlist(allowlist)?;
+    if effective.routes.is_empty() && effective.domains.is_empty() {
         return Err(
-            "Daftar halaman internal masih kosong; tambahkan minimal satu domain, URL, IP, atau CIDR"
+            "Allowlist global masih kosong; tambahkan minimal satu domain, URL, IP, CIDR, atau pola seperti 10.* / *.domain.com lewat menu Allowlist"
                 .into(),
         );
     }
-    Ok(allowlist)
+    Ok(effective)
 }
 
 /// Bangun argumen `openconnect` (tanpa nama program). Gateway menjadi argumen terakhir.
 pub fn build_openconnect_args(profile: &VpnProfile, script_path: &Path) -> Result<Vec<String>, String> {
     let normalized = normalize_profile(profile.clone())?;
-    validate_for_connect(&normalized)?;
+    if normalized.username.trim().is_empty() {
+        return Err("Username wajib diisi sebelum menghubungkan".into());
+    }
 
     let mut args: Vec<String> = Vec::new();
     args.push(format!("--protocol={}", normalized.protocol.as_str()));
@@ -702,16 +776,27 @@ mod tests {
     }
 
     #[test]
-    fn set_allowlist_from_text_fails_on_errors_and_leaves_profile_untouched() {
-        let mut profile = sample_profile();
-        let before = profile.clone();
-        let err = set_allowlist_from_text(&mut profile, "10.0.0.0/8\nnot valid entry\n").unwrap_err();
-        assert!(err.contains("Baris 2"));
-        assert_eq!(profile, before);
+    fn allowlist_accepts_ipv4_wildcards_and_domain_wildcards() {
+        let p = parse_allowlist_text(
+            "10.*\n192.168.*\n10.1.*\n10.1.2.*\n10.*.*.*\n*.domain.com\n*.Example.CO.ID\n",
+        );
+        assert!(p.errors.is_empty(), "{:?}", p.errors);
+        assert_eq!(
+            p.routes,
+            vec![
+                "10.0.0.0/8",
+                "192.168.0.0/16",
+                "10.1.0.0/16",
+                "10.1.2.0/24",
+            ]
+        );
+        assert_eq!(p.domains, vec![".domain.com", ".example.co.id"]);
 
-        set_allowlist_from_text(&mut profile, "10.0.0.0/8\n.example.com\n").unwrap();
-        assert_eq!(profile.split_routes, vec!["10.0.0.0/8"]);
-        assert_eq!(profile.internal_domains, vec![".example.com"]);
+        let bad = parse_allowlist_text("10.*.5\n10*\n10.256.*\n10.1.2.3.4.*\n");
+        assert_eq!(bad.errors.len(), 4, "{:?}", bad.errors);
+        assert!(bad.errors[0].contains("akhir"), "{:?}", bad.errors);
+        assert!(bad.errors[2].contains("0..=255"), "{:?}", bad.errors);
+        assert!(bad.errors[3].contains("maksimal 4"), "{:?}", bad.errors);
     }
 
     #[test]
@@ -810,28 +895,54 @@ mod tests {
 
     #[test]
     fn connect_requires_username_and_allowlist() {
+        let global = AllowlistPreview {
+            routes: vec!["10.0.0.0/8".into()],
+            domains: vec![".example.co.id".into()],
+            errors: Vec::new(),
+        };
         let mut p = sample_profile();
         p.username = "  ".into();
-        assert!(validate_for_connect(&p).unwrap_err().contains("Username"));
-
-        let mut p = sample_profile();
-        p.split_routes.clear();
-        p.internal_domains.clear();
-        assert!(validate_for_connect(&p).unwrap_err().contains("halaman internal"));
+        assert!(validate_for_connect(&p, &global).unwrap_err().contains("Username"));
 
         let p = sample_profile();
-        let allow = validate_for_connect(&p).unwrap();
+        let empty = AllowlistPreview::default();
+        assert!(validate_for_connect(&p, &empty)
+            .unwrap_err()
+            .contains("Allowlist global"));
+
+        let p = sample_profile();
+        let allow = validate_for_connect(&p, &global).unwrap();
         assert_eq!(allow.routes, vec![Ipv4Net::parse("10.0.0.0/8").unwrap()]);
         assert_eq!(allow.domains, vec![".example.co.id"]);
     }
 
     #[test]
-    fn connect_allowlist_accepts_domain_only_profile() {
-        let mut p = sample_profile();
-        p.split_routes.clear();
-        let allow = validate_for_connect(&p).unwrap();
+    fn connect_allowlist_accepts_domain_only_global_list() {
+        let p = sample_profile();
+        let global = AllowlistPreview {
+            routes: vec![],
+            domains: vec![".domain.com".into()],
+            errors: vec![],
+        };
+        let allow = validate_for_connect(&p, &global).unwrap();
         assert!(allow.routes.is_empty());
-        assert_eq!(allow.domains, vec![".example.co.id"]);
+        assert_eq!(allow.domains, vec![".domain.com"]);
+
+        // Pola wildcard dinormalisasi saat koneksi.
+        let wild = AllowlistPreview {
+            routes: vec!["10.*".into(), "192.168.*".into()],
+            domains: vec!["*.domain.com".into()],
+            errors: vec![],
+        };
+        let allow = connect_allowlist(&wild).unwrap();
+        assert_eq!(
+            allow.routes,
+            vec![
+                Ipv4Net::parse("10.0.0.0/8").unwrap(),
+                Ipv4Net::parse("192.168.0.0/16").unwrap()
+            ]
+        );
+        assert_eq!(allow.domains, vec![".domain.com"]);
     }
 
     #[test]

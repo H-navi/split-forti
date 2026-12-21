@@ -1,19 +1,19 @@
 # SplitForti
 
-Aplikasi desktop Windows untuk mengelola VPN **OpenConnect** dengan **split tunnel** yang terkendali. Hanya halaman internal yang Anda daftarkan (domain, URL, IP, atau CIDR) yang diarahkan lewat VPN; sisa trafik internet tetap memakai koneksi biasa. Konfigurasi **openfortivpn**, **OpenConnect**, dan ekspor XML **FortiClient** dapat diimpor dan dikonversi otomatis.
+Aplikasi desktop Windows untuk mengelola VPN **OpenConnect** dengan **split tunnel** yang terkendali. Hanya halaman internal yang Anda daftarkan di **allowlist global** (wildcard IPv4 seperti `10.*`, domain/wildcard domain seperti `*.domain.com`, URL, IP, atau CIDR) yang diarahkan lewat VPN; sisa trafik internet tetap memakai koneksi biasa. Konfigurasi **openfortivpn**, **OpenConnect**, dan ekspor XML **FortiClient** (satu atau semua koneksi SSL-VPN) dapat diimpor dan dikonversi otomatis.
 
 Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build Node.js.
 
 ## Fitur utama
 
-- **Daftar halaman internal** dalam bentuk domain (`gitlab.example.co.id`), suffix domain (`.example.co.id` / `*.example.co.id`), URL (`https://intranet.example.co.id/halaman`), IP (`10.1.2.3`), atau CIDR (`10.0.0.0/8`).
+- **Allowlist global** (berlaku untuk semua profil) dalam bentuk wildcard IPv4 (`10.*`, `192.168.*`, `10.1.2.*`), CIDR (`10.0.0.0/8`), IP (`10.1.2.3`), URL (`https://intranet.example.co.id/halaman`), domain (`gitlab.example.co.id`), atau suffix domain (`.example.co.id` / `*.domain.com`). Pola wildcard IPv4 dinormalisasi menjadi CIDR.
 - **Split tunnel IPv4**: rute hanya untuk IP/CIDR terdaftar; domain diarahkan memakai **Windows NRPT** ke DNS internal yang diberikan VPN, lalu DNS server itu otomatis diberi rute `/32` lewat VPN.
-- **Import otomatis** konfigurasi/CLI `openfortivpn`, `openconnect`, dan ekspor XML `FortiClient` (termasuk dekripsi nilai `EncX` dengan password ekspor serta konversi fingerprint sertifikat SHA-256 hex ke `pin-sha256:`).
+- **Import otomatis** konfigurasi/CLI `openfortivpn`, `openconnect`, dan ekspor XML `FortiClient` (termasuk dekripsi nilai `EncX` dengan password ekspor serta konversi fingerprint sertifikat SHA-256 hex ke `pin-sha256:`). Ekspor XML FortiClient dengan beberapa koneksi SSL-VPN dapat diimpor sekaligus lewat **Impor Semua Koneksi**.
 - **Autentikasi interaktif**: password dikirim lewat `stdin`, prompt OTP/2FA/challenge ditangkap dari output `openconnect` dan ditampilkan sebagai dialog.
 - **Password aman** di Windows Credential Manager (lewat crate `keyring`); password/OTP tidak pernah ditulis ke profil JSON atau log.
 - **Profil tersimpan** di `%APPDATA%\SplitForti\profiles.json`, dengan penulisan atomik.
 - **Sidecar OpenConnect terbundel** (OpenConnect 9.21 + DLL + `wintun.dll` + `vpnc-script-win.js`), tanpa FortiClient dan tanpa WSL.
-- **System tray**, modal OTP, editor allowlist dengan pratinjau, konsol log, dan status koneksi real-time.
+- **System tray**, modal OTP, menu **Allowlist** global dengan pratinjau, konsol log, dan status koneksi real-time.
 - **UAC**: executable meminta hak Administrator agar dapat membuat adapter Wintun, rute, dan aturan NRPT.
 
 ## Mulai cepat
@@ -42,17 +42,17 @@ cargo test --manifest-path src-tauri/Cargo.toml
 
 Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. Jalankan aplikasi hasil build, setujui prompt UAC, lalu:
 
-1. Klik **Impor** dan pilih berkas konfigurasi `openfortivpn`/`openconnect` atau ekspor XML `FortiClient`, atau klik **Baru**.
-2. Lengkapi daftar **Halaman internal** (satu entri per baris), misalnya:
+1. Klik **Impor Konfigurasi** dan pilih berkas konfigurasi `openfortivpn`/`openconnect` atau ekspor XML `FortiClient`, atau klik **Baru**. Untuk XML FortiClient multi-koneksi, klik **Pratinjau** lalu **Impor Semua Koneksi (N)**.
+2. Buka menu **Allowlist** dan isi daftar halaman internal global (satu entri per baris), misalnya:
 
    ```text
-   10.0.0.0/8
-   192.168.15.0/24
+   10.*
+   192.168.*
    .pln.co.id
    gitlab.pln.co.id
    ```
 
-3. Simpan profil, isi password (centang simpan ke Credential Manager bila perlu).
+3. Simpan allowlist, simpan profil, isi password (centang simpan ke Credential Manager bila perlu).
 4. Klik **Hubungkan**. Jika server meminta OTP, masukkan kode pada dialog yang muncul.
 5. Klik **Putuskan** untuk menghentikan VPN dan membersihkan aturan NRPT.
 
@@ -64,9 +64,9 @@ Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. 
 | openfortivpn CLI | `openfortivpn vpn.example.com:10443 -u alice --trusted-cert ...` | Opsi utama dipetakan; `-c` tidak dibaca otomatis. |
 | OpenConnect config | `protocol`, `server`, `user`, `servercert`, `authgroup`, `mtu`, `no-dtls` | `script`/`interface` diganti oleh engine SplitForti. |
 | OpenConnect CLI | `openconnect --protocol=fortinet --no-dtls --servercert=pin-sha256:... --user=... vpn.example.com:10443` | Mendukung `--opsi=nilai`, `--opsi nilai`, dan `-u`. |
-| FortiClient XML export | `<forticlient_configuration ...>` dengan `<server>`, `<username>EncX ...</username>`, `<preferred_dtls_tunnel>`, `Sslvpn\Tunnels\...` | Isi **Password ekspor FortiClient** untuk mendekripsi `EncX` (AES-128-CTR + PBKDF2-HMAC-SHA1, username UTF-8 dan password tersimpan UTF-16LE). Bila berkas memuat beberapa koneksi SSL-VPN, pilih salah satu di pratinjau; koneksi IPsec dilewati dengan peringatan. Allowlist tetap ditambahkan manual. |
+| FortiClient XML export | `<forticlient_configuration ...>` dengan `<server>`, `<username>EncX ...</username>`, `<preferred_dtls_tunnel>`, `Sslvpn\Tunnels\...` | Isi **Password ekspor FortiClient** untuk mendekripsi `EncX` (AES-128-CTR + PBKDF2-HMAC-SHA1, username UTF-8 dan password tersimpan UTF-16LE). Bila berkas memuat beberapa koneksi SSL-VPN, pilih satu koneksi untuk **Simpan Profil**, atau klik **Impor Semua Koneksi (N)** untuk mengimpor seluruh koneksi SSL-VPN yang valid sekaligus; koneksi IPsec dan gateway tidak valid dilewati dengan peringatan. Tambahkan halaman internal di menu **Allowlist**. |
 
-Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `subnets` / `allowlist` untuk IP/CIDR dan `internal-domains` / `domains` / `split-dns` / `search-domains` untuk domain.
+Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `subnets` / `allowlist` untuk IP/CIDR dan `internal-domains` / `domains` / `split-dns` / `search-domains` untuk domain. Entri allowlist hasil impor digabung ke allowlist global (tanpa duplikat).
 
 ## Struktur proyek
 

@@ -30,8 +30,8 @@ use crate::app::{AppState, AppStateConfig, LogBuffer, MAX_LOG_ENTRIES};
 use crate::credentials::{CredentialStore, KeyringCredentialStore};
 use crate::engine::StatusObserver;
 use crate::models::{
-    AllowlistPreview, AppInfo, Bootstrap, ImportCommitResult, ImportPreview, LogEntry,
-    ProfileListItem, VpnProfile, VpnStatus,
+    AllowlistPreview, AppInfo, Bootstrap, ImportAllResult, ImportCommitResult, ImportPreview,
+    LogEntry, ProfileListItem, VpnProfile, VpnStatus,
 };
 use crate::network::{is_elevated, NetworkConfigurator, WindowsNrpt};
 use crate::paths::{resolve_resources_dir, AppPaths};
@@ -263,17 +263,25 @@ fn list_profiles(app: State<'_, TauriApp>) -> Vec<ProfileListItem> {
 fn save_profile(
     app: State<'_, TauriApp>,
     profile: VpnProfile,
-    allowlist_text: String,
     password: Option<String>,
     save_password: bool,
 ) -> Result<ProfileListItem, String> {
-    app.inner
-        .save_profile(profile, &allowlist_text, password, save_password)
+    app.inner.save_profile(profile, password, save_password)
 }
 
 #[tauri::command(rename_all = "snake_case")]
 fn delete_profile(app: State<'_, TauriApp>, id: String) -> Result<(), String> {
     app.inner.delete_profile(&id)
+}
+
+#[tauri::command]
+fn get_allowlist(app: State<'_, TauriApp>) -> AllowlistPreview {
+    app.inner.allowlist()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn set_allowlist(app: State<'_, TauriApp>, text: String) -> Result<AllowlistPreview, String> {
+    app.inner.set_allowlist(&text)
 }
 
 #[tauri::command]
@@ -311,6 +319,22 @@ fn import_profile(
         hint.as_deref(),
         export_password.as_deref(),
         connection,
+        save_password,
+    )
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn import_all(
+    app: State<'_, TauriApp>,
+    content: String,
+    hint: Option<String>,
+    export_password: Option<String>,
+    save_password: bool,
+) -> Result<ImportAllResult, String> {
+    app.inner.import_all(
+        &content,
+        hint.as_deref(),
+        export_password.as_deref(),
         save_password,
     )
 }
@@ -386,9 +410,12 @@ pub fn run() {
             list_profiles,
             save_profile,
             delete_profile,
+            get_allowlist,
+            set_allowlist,
             preview_allowlist,
             preview_import,
             import_profile,
+            import_all,
             connect,
             disconnect,
             submit_otp,

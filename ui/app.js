@@ -46,6 +46,7 @@
     status: null,
     logs: [],
     appInfo: null,
+    allowlist: { routes: [], domains: [], errors: [] },
     activeTab: 'dashboard',
     selectedProfileId: '',
     editorOpen: false,
@@ -57,6 +58,7 @@
     importPreview: null,
     importPreviewKey: null,
     importConnection: null,
+    importSaving: false,
     connectTargetId: null,
     connectBusy: false,
     promptKey: null,
@@ -192,6 +194,19 @@
     );
   }
 
+  function normalizeAllowlist(value) {
+    return {
+      routes: Array.isArray(value && value.routes) ? value.routes : [],
+      domains: Array.isArray(value && value.domains) ? value.domains : [],
+      errors: Array.isArray(value && value.errors) ? value.errors : [],
+    };
+  }
+
+  function allowlistToText(allowlist) {
+    const allow = normalizeAllowlist(allowlist);
+    return allow.routes.concat(allow.domains).join('\n');
+  }
+
   /* ----------------------------------------------------------------- toasts */
 
   function dismissToast(node) {
@@ -307,7 +322,7 @@
   /* -------------------------------------------------------------- navigation */
 
   function switchTab(tab) {
-    const target = ['dashboard', 'profiles', 'logs'].includes(tab) ? tab : 'dashboard';
+    const target = ['dashboard', 'profiles', 'allowlist', 'logs'].includes(tab) ? tab : 'dashboard';
     state.activeTab = target;
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.tab === target);
@@ -315,6 +330,9 @@
     document.querySelectorAll('.view').forEach((view) => {
       view.classList.toggle('is-active', view.dataset.view === target);
     });
+    if (target === 'allowlist') {
+      runAllowlistPreviewNow();
+    }
     if (target === 'logs') {
       state.unreadLogs = false;
       updateNavLogDot();
@@ -647,8 +665,21 @@
     ifaceEl.textContent = iface;
     ifaceEl.classList.toggle('is-mono', iface !== '—');
 
-    $('stat-routes-count').textContent = String((s.routes || []).length);
-    $('stat-domains-count').textContent = String((s.domains || []).length);
+    const showSession = phase !== 'disconnected';
+    const allow = normalizeAllowlist(state.allowlist);
+    const routesShown = showSession ? s.routes || [] : allow.routes;
+    const domainsShown = showSession ? s.domains || [] : allow.domains;
+    $('stat-routes-count').textContent = String(routesShown.length);
+    $('stat-domains-count').textContent = String(domainsShown.length);
+    $('stat-routes-count').title = showSession ? 'Rute IPv4 sesi aktif' : 'Target rute IPv4 dari allowlist global';
+    $('stat-domains-count').title = showSession ? 'Domain internal sesi aktif' : 'Target domain internal dari allowlist global';
+
+    $('routes-list-title').textContent = showSession
+      ? 'Rute Internal Aktif'
+      : 'Target Rute Internal (Allowlist Global)';
+    $('domains-list-title').textContent = showSession
+      ? 'Domain Internal Aktif'
+      : 'Target Domain Internal (Allowlist Global)';
 
     // Daftar detail
     renderChipList(
@@ -659,15 +690,19 @@
     );
     renderChipList(
       $('routes-list'),
-      s.routes,
+      routesShown,
       'route',
-      phase === 'connected' ? 'Sesi tidak melaporkan rute internal.' : 'Belum ada sesi aktif.',
+      showSession
+        ? 'Sesi tidak melaporkan rute internal.'
+        : 'Allowlist global belum berisi rute IPv4. Atur di menu Allowlist.',
     );
     renderChipList(
       $('domains-list'),
-      s.domains,
+      domainsShown,
       'domain',
-      phase === 'connected' ? 'Tidak ada domain internal aktif.' : 'Belum ada sesi aktif.',
+      showSession
+        ? 'Tidak ada domain internal aktif.'
+        : 'Allowlist global belum berisi domain internal. Atur di menu Allowlist.',
     );
 
     // Profil aktif
@@ -803,19 +838,22 @@
       return;
     }
     const p = item.profile;
+    const allow = normalizeAllowlist(state.allowlist);
     state.connectTargetId = p.id;
+    const allowText =
+      allow.routes.length + allow.domains.length > 0
+        ? 'Allowlist global: ' +
+          allow.routes.length +
+          ' rute IPv4 · ' +
+          allow.domains.length +
+          ' domain internal'
+        : 'Allowlist global masih kosong — atur dulu di menu Allowlist';
     $('connect-profile-summary').replaceChildren(
       el('strong', { text: p.name }),
       el('span', {
         text: p.gateway + ' · ' + (p.username || 'tanpa username') + ' · ' + protocolLabel(p.protocol),
       }),
-      el('span', {
-        text:
-          String((p.split_routes || []).length) +
-          ' rute internal · ' +
-          String((p.internal_domains || []).length) +
-          ' domain internal',
-      }),
+      el('span', { text: allowText }),
     );
 
     const password = $('connect-password');
@@ -892,7 +930,7 @@
         el('div', { class: 'empty-state' }, [
           el('h3', { text: 'Belum ada profil VPN' }),
           el('p', {
-            text: 'Tambahkan profil secara manual atau impor konfigurasi openfortivpn/openconnect yang sudah ada. Setiap profil menyimpan daftar halaman internal (domain atau IP) yang boleh diakses lewat VPN.',
+            text: 'Tambahkan profil secara manual atau impor konfigurasi openfortivpn/openconnect yang sudah ada. Daftar halaman internal (domain atau IP) yang boleh diakses lewat VPN berlaku global untuk semua profil dan diatur di menu Allowlist.',
           }),
           el('div', { class: 'empty-actions' }, [
             el('button', { class: 'btn primary', type: 'button', text: 'Tambah Profil', onclick: () => openEditor(null) }),
@@ -931,13 +969,13 @@
       ].filter(Boolean);
 
       const allowRow = [];
-      const routeCount = (p.split_routes || []).length;
-      const domainCount = (p.internal_domains || []).length;
-      if (routeCount === 0 && domainCount === 0) {
-        allowRow.push(el('span', { class: 'chip-empty', text: 'Allowlist kosong — tambahkan halaman internal sebelum menghubungkan.' }));
+      const globalAllow = normalizeAllowlist(state.allowlist);
+      if (globalAllow.routes.length === 0 && globalAllow.domains.length === 0) {
+        allowRow.push(el('span', { class: 'chip-empty', text: 'Allowlist global kosong — atur halaman internal di menu Allowlist.' }));
       } else {
-        allowRow.push(el('span', { class: 'chip route', text: routeCount + ' rute IPv4' }));
-        allowRow.push(el('span', { class: 'chip domain', text: domainCount + ' domain internal' }));
+        allowRow.push(el('span', { class: 'chip', text: 'Allowlist global dipakai bersama' }));
+        allowRow.push(el('span', { class: 'chip route', text: globalAllow.routes.length + ' rute IPv4' }));
+        allowRow.push(el('span', { class: 'chip domain', text: globalAllow.domains.length + ' domain internal' }));
       }
 
       const actions = [
@@ -1003,8 +1041,8 @@
 
     $('editor-title').textContent = p ? 'Edit Profil' : 'Tambah Profil';
     $('editor-subtitle').textContent = p
-      ? 'Perbarui pengaturan untuk "' + p.name + '".'
-      : 'Isi data gateway dan daftar halaman internal yang ingin diakses lewat VPN.';
+      ? 'Perbarui pengaturan untuk "' + p.name + '". Allowlist halaman internal diatur global di menu Allowlist.'
+      : 'Isi data gateway dan kredensial profil. Allowlist halaman internal diatur global di menu Allowlist.';
 
     $('pf-name').value = p ? p.name : '';
     $('pf-protocol').value = p ? p.protocol : 'fortinet';
@@ -1025,14 +1063,10 @@
     $('pf-mtu').value = p ? String(p.mtu) : '1354';
     $('pf-no-dtls').checked = p ? Boolean(p.no_dtls) : true;
     $('pf-save-password').checked = true;
-    $('pf-allowlist').value = p
-      ? [...(p.split_routes || []), ...(p.internal_domains || [])].join('\n')
-      : '';
 
     $('profiles-list-panel').classList.add('hidden');
     $('profile-editor-panel').classList.remove('hidden');
     switchTab('profiles');
-    runAllowlistPreviewNow();
     $('pf-name').focus();
   }
 
@@ -1043,8 +1077,8 @@
     $('profiles-list-panel').classList.remove('hidden');
   }
 
-  function renderAllowlistPreview(preview) {
-    const container = $('allowlist-preview');
+  function renderAllowlistPreview(preview, targetId) {
+    const container = $(targetId || 'global-allowlist-preview');
     container.replaceChildren();
     const routes = (preview && preview.routes) || [];
     const domains = (preview && preview.domains) || [];
@@ -1077,7 +1111,7 @@
 
     if (routes.length === 0 && domains.length === 0 && errors.length === 0) {
       container.appendChild(
-        el('span', { class: 'chip-empty', text: 'Belum ada entri allowlist. Tambahkan CIDR/IP atau domain internal.' }),
+        el('span', { class: 'chip-empty', text: 'Belum ada entri allowlist. Tambahkan wildcard IPv4 (mis. 10.*), CIDR, IP, atau domain internal.' }),
       );
       return;
     }
@@ -1124,7 +1158,7 @@
 
   async function runAllowlistPreviewNow() {
     window.clearTimeout(allowlistTimer);
-    const textarea = $('pf-allowlist');
+    const textarea = $('global-allowlist');
     const text = textarea.value;
     let preview;
     try {
@@ -1139,16 +1173,71 @@
     return preview;
   }
 
-  async function handleProfileSubmit(event) {
-    event.preventDefault();
-    if (state.editorSaving) return;
+  function updateAllowlistNavCount() {
+    const allow = normalizeAllowlist(state.allowlist);
+    const count = allow.routes.length + allow.domains.length;
+    $('nav-allowlist-count').textContent = String(count);
+  }
 
+  function renderAllowlistEditor() {
+    const allow = normalizeAllowlist(state.allowlist);
+    $('global-allowlist').value = allowlistToText(allow);
+    renderAllowlistPreview(allow);
+    updateAllowlistNavCount();
+  }
+
+  async function refreshAllowlist(updateTextarea) {
+    try {
+      const allowlist = await invoke('get_allowlist');
+      state.allowlist = normalizeAllowlist(allowlist);
+    } catch (err) {
+      toast('error', 'Gagal memuat allowlist global: ' + errMessage(err));
+      return state.allowlist;
+    }
+    updateAllowlistNavCount();
+    if (updateTextarea) renderAllowlistEditor();
+    return state.allowlist;
+  }
+
+  async function handleAllowlistReload() {
+    const allow = await refreshAllowlist(true);
+    renderSessionViews();
+    toast('info', 'Allowlist global dimuat ulang: ' + allow.routes.length + ' rute IPv4, ' + allow.domains.length + ' domain internal.');
+  }
+
+  async function handleAllowlistSave() {
+    const text = $('global-allowlist').value;
     const preview = await runAllowlistPreviewNow();
     if (preview && preview.errors && preview.errors.length > 0) {
       toast('error', 'Allowlist belum valid: ' + preview.errors[0]);
-      $('pf-allowlist').focus();
+      $('global-allowlist').focus();
       return;
     }
+    const saveButton = $('btn-allowlist-save');
+    setButtonBusy(saveButton, true, 'Menyimpan…');
+    try {
+      const saved = await invoke('set_allowlist', { text: text });
+      state.allowlist = normalizeAllowlist(saved);
+      renderAllowlistEditor();
+      renderSessionViews();
+      toast(
+        'success',
+        'Allowlist global disimpan (' +
+          state.allowlist.routes.length +
+          ' rute IPv4, ' +
+          state.allowlist.domains.length +
+          ' domain internal).',
+      );
+    } catch (err) {
+      toast('error', errMessage(err));
+    } finally {
+      setButtonBusy(saveButton, false, 'Simpan Allowlist');
+    }
+  }
+
+  async function handleProfileSubmit(event) {
+    event.preventDefault();
+    if (state.editorSaving) return;
 
     const mtuRaw = Number.parseInt($('pf-mtu').value, 10);
     if (!Number.isFinite(mtuRaw) || mtuRaw < 576 || mtuRaw > 1500) {
@@ -1181,7 +1270,6 @@
     try {
       await invoke('save_profile', {
         profile: profile,
-        allowlist_text: $('pf-allowlist').value,
         password: password ? password : null,
         save_password: Boolean(savePassword),
       });
@@ -1203,6 +1291,13 @@
     return content + '\u0000' + hint + '\u0000' + exportPassword;
   }
 
+  function setImportBulkVisible(visible, label) {
+    const bulk = $('btn-import-save-all');
+    bulk.classList.toggle('hidden', !visible);
+    if (label) bulk.textContent = label;
+    if (!visible) bulk.disabled = true;
+  }
+
   function invalidateImportPreview() {
     state.importPreview = null;
     state.importPreviewKey = null;
@@ -1210,6 +1305,7 @@
     box.classList.add('hidden');
     box.replaceChildren();
     $('btn-import-save').disabled = true;
+    setImportBulkVisible(false);
   }
 
   function openImportModal() {
@@ -1297,7 +1393,7 @@
         'Rute IPv4',
         p.split_routes,
         'route',
-        'Tidak ada rute dari konfigurasi. Tambahkan lewat Edit Profil agar halaman internal dapat diakses.',
+        'Tidak ada rute dari konfigurasi. Tambahkan lewat menu Allowlist agar halaman internal dapat diakses.',
       ),
       importAllowSection('Domain / Suffix Internal', p.internal_domains, 'domain', 'Tidak ada domain internal dari konfigurasi.'),
     ];
@@ -1323,6 +1419,10 @@
         el('label', { for: 'import-connection', text: 'Koneksi VPN dalam berkas (' + options.length + ')' }),
         select,
       ]));
+      setImportBulkVisible(true, 'Impor Semua Koneksi (' + options.length + ')');
+      $('btn-import-save-all').disabled = false;
+    } else {
+      setImportBulkVisible(false);
     }
 
     if (warnings.length > 0) {
@@ -1398,12 +1498,14 @@
       state.importPreviewKey = null;
       showImportError(errMessage(err));
       $('btn-import-save').disabled = true;
+      setImportBulkVisible(false);
     } finally {
       setButtonBusy($('btn-import-preview'), false, 'Pratinjau');
     }
   }
 
   async function handleImportSave() {
+    if (state.importSaving) return;
     const content = $('import-content').value;
     const hintValue = $('import-hint').value.trim();
     const hint = hintValue ? hintValue : null;
@@ -1420,6 +1522,9 @@
         ? null
         : state.importPreview.selected_option;
     const saveButton = $('btn-import-save');
+    const bulkButton = $('btn-import-save-all');
+    state.importSaving = true;
+    bulkButton.disabled = true;
     setButtonBusy(saveButton, true, 'Menyimpan…');
     try {
       const result = await invoke('import_profile', {
@@ -1432,6 +1537,7 @@
       hideModal('modal-import');
       closeEditor();
       switchTab('profiles');
+      await refreshAllowlist(true);
       await refreshProfiles();
       let message = 'Profil "' + result.item.profile.name + '" diimpor (' + formatLabel(result.format) + ').';
       if (result.has_password_imported) message += ' Password tersimpan di Credential Manager.';
@@ -1441,21 +1547,79 @@
           'warning',
           'Impor selesai dengan ' +
             result.warnings.length +
-            ' peringatan. Buka Edit Profil untuk meninjau allowlist dan pengaturan.',
+            ' peringatan. Buka menu Allowlist untuk meninjau allowlist global dan Edit Profil untuk pengaturan.',
         );
       }
     } catch (err) {
       toast('error', errMessage(err));
     } finally {
+      state.importSaving = false;
       setButtonBusy(saveButton, false, 'Simpan Profil');
       const currentKey = importInputKey(
         $('import-content').value,
         $('import-hint').value.trim(),
         $('import-export-password').value,
       );
-      if (state.importPreview && state.importPreviewKey === currentKey) {
-        saveButton.disabled = false;
+      const stillValid = Boolean(state.importPreview && state.importPreviewKey === currentKey);
+      saveButton.disabled = !stillValid;
+      bulkButton.disabled = !stillValid;
+    }
+  }
+
+  async function handleImportSaveAll() {
+    if (state.importSaving) return;
+    const content = $('import-content').value;
+    const hintValue = $('import-hint').value.trim();
+    const hint = hintValue ? hintValue : null;
+    const exportPassword = $('import-export-password').value;
+    const key = importInputKey(content, hintValue, exportPassword);
+    if (!state.importPreview || state.importPreviewKey !== key) {
+      toast('warning', 'Klik "Pratinjau" terlebih dahulu sebelum mengimpor semua koneksi.');
+      return;
+    }
+    const saveBox = $('import-save-password');
+    const savePassword = Boolean(saveBox && saveBox.checked && !saveBox.disabled);
+    const bulkButton = $('btn-import-save-all');
+    const saveButton = $('btn-import-save');
+    state.importSaving = true;
+    saveButton.disabled = true;
+    setButtonBusy(bulkButton, true, 'Mengimpor…');
+    try {
+      const result = await invoke('import_all', {
+        content: content,
+        hint: hint,
+        export_password: exportPassword ? exportPassword : null,
+        save_password: savePassword,
+      });
+      hideModal('modal-import');
+      closeEditor();
+      switchTab('profiles');
+      await refreshAllowlist(true);
+      await refreshProfiles();
+      let message =
+        result.items.length + ' koneksi diimpor (' + formatLabel(result.format) + ').';
+      if (result.passwords_imported > 0) {
+        message += ' ' + result.passwords_imported + ' password tersimpan di Credential Manager.';
       }
+      toast('success', message);
+      const warnings = Array.isArray(result.warnings) ? result.warnings : [];
+      for (const warning of warnings.slice(0, 2)) toast('warning', warning);
+      if (warnings.length > 2) {
+        toast('warning', 'Masih ada ' + (warnings.length - 2) + ' peringatan lain saat impor.');
+      }
+    } catch (err) {
+      toast('error', errMessage(err));
+    } finally {
+      state.importSaving = false;
+      setButtonBusy(bulkButton, false, 'Impor Semua Koneksi');
+      const currentKey = importInputKey(
+        $('import-content').value,
+        $('import-hint').value.trim(),
+        $('import-export-password').value,
+      );
+      const stillValid = Boolean(state.importPreview && state.importPreviewKey === currentKey);
+      bulkButton.disabled = !stillValid;
+      saveButton.disabled = !stillValid;
     }
   }
 
@@ -1567,7 +1731,11 @@
     $('btn-editor-back').addEventListener('click', closeEditor);
     $('btn-editor-cancel').addEventListener('click', closeEditor);
     $('profile-form').addEventListener('submit', handleProfileSubmit);
-    $('pf-allowlist').addEventListener('input', scheduleAllowlistPreview);
+
+    // Allowlist global
+    $('global-allowlist').addEventListener('input', scheduleAllowlistPreview);
+    $('btn-allowlist-save').addEventListener('click', handleAllowlistSave);
+    $('btn-allowlist-reload').addEventListener('click', handleAllowlistReload);
 
     // Modal hubungkan
     $('connect-form').addEventListener('submit', handleConnectSubmit);
@@ -1579,6 +1747,7 @@
     // Modal impor
     $('btn-import-preview').addEventListener('click', handleImportPreview);
     $('btn-import-save').addEventListener('click', handleImportSave);
+    $('btn-import-save-all').addEventListener('click', handleImportSaveAll);
     $('import-file').addEventListener('change', handleImportFile);
     $('import-content').addEventListener('input', () => {
       state.importConnection = null;
@@ -1665,6 +1834,7 @@
     renderProfileSelect();
     renderProfiles();
     renderStatus();
+    renderAllowlistEditor();
     renderLogs();
     updateNavLogDot();
     syncPromptModal();
@@ -1693,6 +1863,7 @@
       state.profiles = Array.isArray(boot.profiles) ? boot.profiles : [];
       state.logs = Array.isArray(boot.logs) ? boot.logs.slice(-MAX_LOGS) : [];
       state.status = boot.status || null;
+      state.allowlist = normalizeAllowlist(boot.allowlist);
       state.lastShownError = boot.status && boot.status.last_error ? boot.status.last_error : null;
       state.lastWarningsKey = JSON.stringify((boot.status && boot.status.warnings) || []);
       state.ready = true;

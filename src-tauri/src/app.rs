@@ -11,14 +11,14 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use crate::allowlist::{
-    build_openconnect_args, normalize_profile, set_allowlist_from_text, validate_for_connect,
+    build_openconnect_args, normalize_profile, parse_allowlist_text, validate_for_connect,
 };
 use crate::credentials::CredentialStore;
 use crate::engine::{SessionSpec, StatusObserver, VpnEngine};
-use crate::importers::{parse_import_with, ImportOptions};
+use crate::importers::{parse_import_all_with, parse_import_with, ImportOptions};
 use crate::models::{
-    AppInfo, Bootstrap, ConnectionPhase, ImportCommitResult, ImportPreview, LogEntry,
-    ProfileListItem, VpnProfile, VpnStatus,
+    AllowlistPreview, AppInfo, Bootstrap, ConnectionPhase, ImportAllResult, ImportCommitResult,
+    ImportPreview, LogEntry, ProfileListItem, VpnProfile, VpnStatus,
 };
 use crate::network::NetworkConfigurator;
 use crate::paths::{self, AppPaths, ResourcePaths};
@@ -238,20 +238,46 @@ impl AppState {
             .collect()
     }
 
-    /// Simpan profil (baru atau perbarui) beserta allowlist dan opsinya.
+    /// Simpan profil (baru atau perbarui) beserta opsinya. Allowlist berlaku
+    /// global untuk semua profil sehingga tidak lagi disimpan di profil.
     pub fn save_profile(
         &self,
         mut profile: VpnProfile,
-        allowlist_text: &str,
         password: Option<String>,
         save_password: bool,
     ) -> Result<ProfileListItem, String> {
         profile.id = profile.id.trim().to_string();
-        set_allowlist_from_text(&mut profile, allowlist_text)?;
+        profile.split_routes.clear();
+        profile.internal_domains.clear();
         let normalized = normalize_profile(profile)?;
         let saved = self.lock_profiles().upsert(normalized)?;
         self.apply_password(&saved.id, password, save_password)?;
         Ok(self.list_item(saved))
+    }
+
+    /// Allowlist global yang berlaku untuk semua profil.
+    pub fn allowlist(&self) -> AllowlistPreview {
+        self.lock_profiles().allowlist()
+    }
+
+    /// Parse lalu simpan teks allowlist global. Gagal bila ada satu saja entri
+    /// salah dan allowlist lama tidak berubah.
+    pub fn set_allowlist(&self, text: &str) -> Result<AllowlistPreview, String> {
+        let preview = parse_allowlist_text(text);
+        if !preview.errors.is_empty() {
+            return Err(preview.errors.join("\n"));
+        }
+        self.lock_profiles()
+            .set_allowlist(preview.routes.clone(), preview.domains.clone())?;
+        self.app_log(
+            "app",
+            format!(
+                "Allowlist global disimpan: {} rute IPv4, {} domain internal.",
+                preview.routes.len(),
+                preview.domains.len()
+            ),
+        );
+        Ok(preview)
     }
 
     fn apply_password(
@@ -322,8 +348,17 @@ impl AppState {
                 connection,
             },
         )?;
-        let profile = normalize_profile(parsed.preview.profile)?;
-        let saved = self.lock_profiles().upsert(profile)?;
+        let normalized = normalize_profile(parsed.preview.profile)?;
+        let routes = normalized.split_routes.clone();
+        let domains = normalized.internal_domains.clone();
+        let mut profile = normalized;
+        profile.split_routes.clear();
+        profile.internal_domains.clear();
+        let saved = self
+            .lock_profiles()
+            .upsert_many_with_allowlist(vec![profile], &routes, &domains)?
+            .pop()
+            .ok_or_else(|| "Profil hasil impor tidak tersimpan".to_string())?;
 
         let mut has_password_imported = false;
         if save_password {
@@ -347,6 +382,84 @@ impl AppState {
         })
     }
 
+    /// Impor semua koneksi sekaligus (mis. seluruh koneksi SSL-VPN pada ekspor
+    /// XML FortiClient). Allowlist hasil impor digabung ke allowlist global dan
+    /// seluruh profil disimpan dalam satu penulisan atomik.
+    pub fn import_all(
+        &self,
+        content: &str,
+        hint: Option<&str>,
+        export_password: Option<&str>,
+        save_password: bool,
+    ) -> Result<ImportAllResult, String> {
+        let parsed = parse_import_all_with(
+            content,
+            &ImportOptions {
+                hint,
+                export_password,
+                connection: None,
+            },
+        )?;
+        let mut profiles = Vec::with_capacity(parsed.entries.len());
+        let mut routes: Vec<String> = Vec::new();
+        let mut domains: Vec<String> = Vec::new();
+        for entry in &parsed.entries {
+            let normalized = normalize_profile(entry.profile.clone())?;
+            for route in &normalized.split_routes {
+                if !routes.contains(route) {
+                    routes.push(route.clone());
+                }
+            }
+            for domain in &normalized.internal_domains {
+                if !domains.contains(domain) {
+                    domains.push(domain.clone());
+                }
+            }
+            let mut profile = normalized;
+            profile.split_routes.clear();
+            profile.internal_domains.clear();
+            profiles.push(profile);
+        }
+        let saved = self
+            .lock_profiles()
+            .upsert_many_with_allowlist(profiles, &routes, &domains)?;
+
+        let mut passwords_imported = 0usize;
+        if save_password {
+            for (entry, profile) in parsed.entries.iter().zip(saved.iter()) {
+                if let Some(password) = entry.password.as_deref().filter(|p| !p.is_empty()) {
+                    self.credentials
+                        .set_password(&profile.id, password)
+                        .map_err(|e| {
+                            format!(
+                                "Profil hasil impor tersimpan, tetapi gagal menyimpan password koneksi '{}': {e}",
+                                profile.name
+                            )
+                        })?;
+                    passwords_imported += 1;
+                }
+            }
+        }
+
+        let items: Vec<ProfileListItem> =
+            saved.into_iter().map(|profile| self.list_item(profile)).collect();
+        self.app_log(
+            "app",
+            format!(
+                "Impor {} koneksi ({}) selesai; {} password tersimpan.",
+                items.len(),
+                parsed.format,
+                passwords_imported
+            ),
+        );
+        Ok(ImportAllResult {
+            format: parsed.format,
+            items,
+            warnings: parsed.warnings,
+            passwords_imported,
+        })
+    }
+
     /// Validasi profil, siapkan berkas runtime, lalu mulai sesi engine.
     pub fn connect(
         &self,
@@ -354,19 +467,20 @@ impl AppState {
         password: Option<String>,
         remember_password: bool,
     ) -> Result<(), String> {
-        let profile = {
+        let (profile, allowlist) = {
             let store = self.lock_profiles();
-            store
+            let profile = store
                 .get(profile_id)
                 .cloned()
-                .ok_or_else(|| format!("Profil tidak ditemukan: {profile_id}"))?
+                .ok_or_else(|| format!("Profil tidak ditemukan: {profile_id}"))?;
+            (profile, store.allowlist())
         };
 
         if self.engine.phase() != ConnectionPhase::Disconnected {
             return Err("Masih ada sesi VPN yang aktif; putuskan terlebih dahulu".into());
         }
 
-        let effective = validate_for_connect(&profile)?;
+        let effective = validate_for_connect(&profile, &allowlist)?;
 
         if !self.elevation {
             return Err(
@@ -530,6 +644,7 @@ impl AppState {
             status: self.status(),
             logs: self.get_logs(),
             app_info: self.app_info(),
+            allowlist: self.allowlist(),
         }
     }
 
@@ -713,44 +828,54 @@ mod tests {
     }
 
     #[test]
-    fn save_profile_normalizes_allowlist_and_manages_password() {
+    fn global_allowlist_and_profile_save_manage_password() {
         let h = Harness::new(true, false);
-        let allowlist = "# halaman internal\n10.1.2.3/24\nhttps://GitLab.Example.com/path\n*.example.co.id\n10.0.0.0/8\n10.0.0.0/8\n";
+        let allowlist = "# halaman internal\n10.1.2.3/24\nhttps://GitLab.Example.com/path\n*.example.co.id\n10.*\n10.0.0.0/8\n10.0.0.0/8\n";
+        let allow = h.state.set_allowlist(allowlist).unwrap();
+        assert!(allow.errors.is_empty(), "{:?}", allow.errors);
+        assert_eq!(allow.routes, vec!["10.1.2.0/24", "10.0.0.0/8"]);
+        assert_eq!(
+            allow.domains,
+            vec!["gitlab.example.com", ".example.co.id"]
+        );
+        assert_eq!(h.state.allowlist(), allow);
+        assert_eq!(h.state.bootstrap().allowlist, allow);
+
         let profile = h.draft(" Kantor ", "https://VPN.Example.com/");
         let item = h
             .state
-            .save_profile(profile.clone(), allowlist, Some("rahasia".into()), true)
+            .save_profile(profile.clone(), Some("rahasia".into()), true)
             .unwrap();
 
         assert!(!item.profile.id.is_empty());
         assert_eq!(item.profile.name, "Kantor");
         assert_eq!(item.profile.gateway, "vpn.example.com:443");
         assert_eq!(item.profile.username, "budi");
-        assert_eq!(item.profile.split_routes, vec!["10.1.2.0/24", "10.0.0.0/8"]);
-        assert_eq!(
-            item.profile.internal_domains,
-            vec!["gitlab.example.com", ".example.co.id"]
-        );
+        assert!(item.profile.split_routes.is_empty());
+        assert!(item.profile.internal_domains.is_empty());
         assert!(item.has_saved_password);
         assert_eq!(
             h.credentials.get_password(&item.profile.id).unwrap().as_deref(),
             Some("rahasia")
         );
 
-        // Password tidak boleh masuk profiles.json.
+        // Password tidak boleh masuk profiles.json; allowlist global tersimpan.
         let json = fs::read_to_string(h.state.paths().profiles_path.clone()).unwrap();
         assert!(!json.contains("rahasia"), "{json}");
+        assert!(json.contains("\"allowlist\""), "{json}");
+        assert!(json.contains("10.1.2.0/24"), "{json}");
         let (reloaded, warnings) = ProfileStore::load(h.state.paths().profiles_path.clone());
         assert!(warnings.is_empty());
         assert_eq!(reloaded.profiles().len(), 1);
         assert_eq!(reloaded.profiles()[0].name, "Kantor");
+        assert_eq!(reloaded.allowlist(), allow);
 
         // Simpan ulang dengan password kosong + checkbox aktif → password lama tetap.
         let mut edited = item.profile.clone();
         edited.name = "Kantor Baru".into();
         let updated = h
             .state
-            .save_profile(edited.clone(), "10.0.0.0/8", None, true)
+            .save_profile(edited.clone(), None, true)
             .unwrap();
         assert_eq!(updated.profile.id, item.profile.id);
         assert_eq!(updated.profile.name, "Kantor Baru");
@@ -763,7 +888,7 @@ mod tests {
         // Password baru menggantikan yang lama.
         let updated = h
             .state
-            .save_profile(edited.clone(), "10.0.0.0/8", Some("baru".into()), true)
+            .save_profile(edited.clone(), Some("baru".into()), true)
             .unwrap();
         assert_eq!(
             h.credentials.get_password(&updated.profile.id).unwrap().as_deref(),
@@ -773,7 +898,7 @@ mod tests {
         // Checkbox nonaktif → password terhapus.
         let updated = h
             .state
-            .save_profile(edited.clone(), "10.0.0.0/8", None, false)
+            .save_profile(edited.clone(), None, false)
             .unwrap();
         assert!(!updated.has_saved_password);
         assert_eq!(h.credentials.get_password(&updated.profile.id).unwrap(), None);
@@ -782,12 +907,17 @@ mod tests {
         // Allowlist salah → error bernomor baris dan profil tidak berubah.
         let err = h
             .state
-            .save_profile(edited, "10.0.0.0/8\nbukan entri valid!\n", None, true)
+            .set_allowlist("10.0.0.0/8\nbukan entri valid!\n")
             .unwrap_err();
         assert!(err.contains("Baris 2"), "{err}");
-        let stored = h.state.list_profiles();
-        assert_eq!(stored[0].profile.name, "Kantor Baru");
-        assert_eq!(stored[0].profile.split_routes, vec!["10.0.0.0/8"]);
+        assert_eq!(
+            h.state.allowlist().routes,
+            vec!["10.1.2.0/24", "10.0.0.0/8"]
+        );
+        assert_eq!(
+            h.state.allowlist().domains,
+            vec!["gitlab.example.com", ".example.co.id"]
+        );
     }
 
     #[test]
@@ -795,7 +925,7 @@ mod tests {
         let h = Harness::new(true, false);
         let item = h
             .state
-            .save_profile(h.draft("Kantor", "vpn.example.com"), "10.0.0.0/8", Some("pw".into()), true)
+            .save_profile(h.draft("Kantor", "vpn.example.com"), Some("pw".into()), true)
             .unwrap();
         h.state.delete_profile(&item.profile.id).unwrap();
         assert!(h.state.list_profiles().is_empty());
@@ -854,6 +984,9 @@ set-routes = 1
         let json = fs::read_to_string(h.state.paths().profiles_path.clone()).unwrap();
         assert!(!json.contains("rahasia-impor"), "{json}");
 
+        // Rute 0.0.0.0/0 hasil konversi openfortivpn digabung ke allowlist global.
+        assert_eq!(h.state.allowlist().routes, vec!["0.0.0.0/0"]);
+
         // Impor tanpa menyimpan password, juga dengan hint CLI.
         let cli = "openfortivpn vpn-lain.example.com:443 -u budi -p rahasia-cli";
         let result = h.state.import_profile(cli, None, None, None, false).unwrap();
@@ -872,6 +1005,89 @@ set-routes = 1
         let h = Harness::new(true, false);
         let err = h.state.preview_import("halo dunia", None, None, None).unwrap_err();
         assert!(!err.is_empty());
+    }
+
+    #[test]
+    fn import_all_forticlient_creates_every_valid_connection_with_passwords() {
+        let h = Harness::new(true, false);
+        let xml = r#"<?xml version="1.0" encoding="UTF-8" ?>
+<forticlient_configuration generatedby="FCT-7.4.3.6002">
+  <vpn><sslvpn><connections>
+    <connection>
+      <name>Kantor Pusat</name>
+      <server>vpn.example.co.id:10443</server>
+      <username><![CDATA[EncX 0001020304050607A2F4D67AB27019A214FEBA01A602C1EC85]]></username>
+    </connection>
+    <connection>
+      <name>Cabang</name>
+      <server>203.0.113.5:443</server>
+      <username>plain-user</username>
+    </connection>
+    <connection>
+      <name>Rusak</name>
+      <server>://</server>
+      <username>rusak</username>
+    </connection>
+  </connections></sslvpn></vpn>
+  <user_configuration>
+    <value key="Sslvpn\Tunnels\Kantor Pusat" name="DATA2" type="1" data="EncX 08090A0B0C0D0E0F8E6F62EAF549D6FB7DCC175781870E9ED4280C785C4EB4E1" enc="1" />
+  </user_configuration>
+</forticlient_configuration>"#;
+
+        let result = h
+            .state
+            .import_all(xml, Some("vpn.conf"), Some("12345678"), true)
+            .unwrap();
+        assert_eq!(result.format, "forticlient-xml");
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.passwords_imported, 1);
+        assert_eq!(result.items[0].profile.name, "Kantor Pusat");
+        assert_eq!(result.items[0].profile.username, "alice");
+        assert!(result.items[0].has_saved_password);
+        assert_eq!(result.items[1].profile.name, "Cabang");
+        assert!(!result.items[1].has_saved_password);
+        assert!(result
+            .warnings
+            .iter()
+            .any(|w| w.contains("Rusak") && w.contains("dilewati")));
+        assert_eq!(h.state.list_profiles().len(), 2);
+        assert_ne!(result.items[0].profile.id, result.items[1].profile.id);
+        assert_eq!(
+            h.credentials
+                .get_password(&result.items[0].profile.id)
+                .unwrap()
+                .as_deref(),
+            Some("s3cr3t")
+        );
+        let json = fs::read_to_string(&h.state.paths().profiles_path).unwrap();
+        assert!(!json.contains("s3cr3t"), "{json}");
+        assert!(!json.contains("12345678"), "{json}");
+
+        // Password ekspor salah tidak menambah profil apa pun.
+        let err = h
+            .state
+            .import_all(xml, Some("vpn.conf"), Some("salah"), true)
+            .unwrap_err();
+        assert!(err.contains("password ekspor"), "{err}");
+        assert_eq!(h.state.list_profiles().len(), 2);
+
+        // Impor semua tanpa menyimpan password tetap menambah profil.
+        let result = h
+            .state
+            .import_all(xml, Some("vpn.conf"), Some("12345678"), false)
+            .unwrap();
+        assert_eq!(result.items.len(), 2);
+        assert_eq!(result.passwords_imported, 0);
+        assert!(result.items.iter().all(|item| !item.has_saved_password));
+        assert_eq!(h.state.list_profiles().len(), 4);
+
+        // Format satu profil tetap didukung: entri allowlist masuk ke global.
+        let cfg = "host = vpn.example.com\nusername = budi\nroutes = 10.*\ndomains = *.corp.local\n";
+        let result = h.state.import_all(cfg, None, None, false).unwrap();
+        assert_eq!(result.format, "openfortivpn-config");
+        assert_eq!(result.items.len(), 1);
+        assert_eq!(h.state.allowlist().routes, vec!["10.0.0.0/8"]);
+        assert_eq!(h.state.allowlist().domains, vec![".corp.local"]);
     }
 
     #[test]
@@ -952,24 +1168,24 @@ set-routes = 1
         let err = ready.state.connect("tidak-ada", Some("pw".into()), false).unwrap_err();
         assert!(err.contains("tidak ditemukan"), "{err}");
 
-        // 2. Allowlist kosong.
+        // 2. Allowlist global kosong.
         let no_allow = ready
             .state
-            .save_profile(ready.draft("Kosong", "103.229.164.113:10443"), "", Some("pw".into()), true)
+            .save_profile(ready.draft("Kosong", "103.229.164.113:10443"), Some("pw".into()), true)
             .unwrap();
         let err = ready
             .state
             .connect(&no_allow.profile.id, None, false)
             .unwrap_err();
-        assert!(err.contains("Daftar halaman internal masih kosong"), "{err}");
+        assert!(err.contains("Allowlist global masih kosong"), "{err}");
 
         // 3. Bukan Administrator.
         let not_admin = Harness::new(false, true);
+        not_admin.state.set_allowlist("10.0.0.0/8\n").unwrap();
         let admin_item = not_admin
             .state
             .save_profile(
                 not_admin.draft("Kantor", "103.229.164.113:10443"),
-                "10.0.0.0/8\n",
                 Some("pw".into()),
                 true,
             )
@@ -982,18 +1198,20 @@ set-routes = 1
 
         // 4. Resource belum lengkap.
         let no_res = Harness::new(true, false);
+        no_res.state.set_allowlist("10.0.0.0/8\n").unwrap();
         let item = no_res
             .state
-            .save_profile(no_res.draft("Kantor", "103.229.164.113:10443"), "10.0.0.0/8\n", Some("pw".into()), true)
+            .save_profile(no_res.draft("Kantor", "103.229.164.113:10443"), Some("pw".into()), true)
             .unwrap();
         let err = no_res.state.connect(&item.profile.id, None, false).unwrap_err();
         assert!(err.contains("Resource OpenConnect belum lengkap"), "{err}");
 
         // 5. Password belum tersimpan.
         let no_pw = Harness::new(true, true);
+        no_pw.state.set_allowlist("10.0.0.0/8\n").unwrap();
         let item = no_pw
             .state
-            .save_profile(no_pw.draft("Kantor", "103.229.164.113:10443"), "10.0.0.0/8\n", None, true)
+            .save_profile(no_pw.draft("Kantor", "103.229.164.113:10443"), None, true)
             .unwrap();
         let err = no_pw.state.connect(&item.profile.id, None, false).unwrap_err();
         assert!(err.contains("Password belum tersimpan"), "{err}");
@@ -1002,11 +1220,18 @@ set-routes = 1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_writes_runtime_files_manages_password_and_reports_spawn_failure() {
         let h = Harness::new(true, true);
+        // Allowlist global berlaku untuk semua profil, termasuk wildcard 10.*
+        // dan *.example.co.id yang dinormalisasi saat koneksi.
+        let allow = h
+            .state
+            .set_allowlist("10.*\n192.168.15.*\n*.example.co.id\n")
+            .unwrap();
+        assert_eq!(allow.routes, vec!["10.0.0.0/8", "192.168.15.0/24"]);
+        assert_eq!(allow.domains, vec![".example.co.id"]);
         let item = h
             .state
             .save_profile(
                 h.draft("Kantor", "103.229.164.113:10443"),
-                "10.0.0.0/8\n192.168.15.0/24\n*.example.co.id\n",
                 Some("pw-awal".into()),
                 true,
             )
@@ -1056,11 +1281,11 @@ set-routes = 1
     #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn connect_rejects_when_already_connecting() {
         let h = Harness::new(true, true);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
         let item = h
             .state
             .save_profile(
                 h.draft("Kantor", "103.229.164.113:10443"),
-                "10.0.0.0/8\n",
                 Some("pw".into()),
                 true,
             )
@@ -1114,6 +1339,47 @@ set-routes = 1
         assert_eq!(boot.status.phase, ConnectionPhase::Disconnected);
         // Peringatan status juga dikirim ke observer.
         assert!(observer.statuses.lock().unwrap().iter().any(|s| !s.warnings.is_empty()));
+    }
+
+    #[test]
+    fn bootstrap_migrates_legacy_per_profile_allowlist_to_global() {
+        let dir = tempdir().unwrap();
+        let paths = AppPaths::from_dirs(dir.path().join("cfg"), dir.path().join("run"));
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        fs::write(
+            &paths.profiles_path,
+            br#"{"version":1,"profiles":[{"name":"Lama","gateway":"vpn.example.com:443","split_routes":["10.0.0.0/8"],"internal_domains":[".corp.local","gitlab.corp.local"]}]}"#,
+        )
+        .unwrap();
+        let logs = Arc::new(LogBuffer::new(MAX_LOG_ENTRIES));
+        let observer = Arc::new(TestObserver::new(logs.clone()));
+        let state = AppState::new(AppStateConfig {
+            paths,
+            resources_dir: None,
+            credentials: Arc::new(MemoryCredentialStore::new()),
+            network: Arc::new(TestNetwork::new()),
+            observer: observer as Arc<dyn StatusObserver>,
+            logs,
+            elevation: false,
+            credential_backend: "Memori (uji)".into(),
+        });
+
+        let boot = state.bootstrap();
+        assert_eq!(boot.profiles.len(), 1);
+        assert!(boot.profiles[0].profile.split_routes.is_empty());
+        assert!(boot.profiles[0].profile.internal_domains.is_empty());
+        assert_eq!(boot.allowlist.routes, vec!["10.0.0.0/8"]);
+        assert_eq!(
+            boot.allowlist.domains,
+            vec![".corp.local", "gitlab.corp.local"]
+        );
+
+        // Allowlist global dapat diganti dengan pola wildcard.
+        let updated = state.set_allowlist("10.*\n*.domain.com\n").unwrap();
+        assert_eq!(updated.routes, vec!["10.0.0.0/8"]);
+        assert_eq!(updated.domains, vec![".domain.com"]);
+        let (reloaded, _) = ProfileStore::load(state.paths().profiles_path.clone());
+        assert_eq!(reloaded.allowlist(), updated);
     }
 
     #[test]

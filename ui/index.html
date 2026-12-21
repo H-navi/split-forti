@@ -45,6 +45,11 @@
           <span>Profil</span>
           <span class="nav-count" id="nav-profile-count">0</span>
         </button>
+        <button type="button" class="nav-btn" data-tab="allowlist">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Zm-1 14-4-4 1.4-1.4L11 13.2l4.6-4.6L17 10l-6 6Z" fill="currentColor"/></svg>
+          <span>Allowlist</span>
+          <span class="nav-count" id="nav-allowlist-count">0</span>
+        </button>
         <button type="button" class="nav-btn" data-tab="logs">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm3 4v2h8V8H8Zm0 4v2h8v-2H8Zm0 4v2h5v-2H8Z" fill="currentColor"/></svg>
           <span>Log</span>
@@ -127,11 +132,11 @@
 
         <div class="grid-two">
           <div class="card">
-            <h3 class="card-title">Rute Internal Aktif</h3>
+            <h3 class="card-title" id="routes-list-title">Rute Internal Aktif</h3>
             <div id="routes-list" class="chip-list"></div>
           </div>
           <div class="card">
-            <h3 class="card-title">Domain Internal Aktif</h3>
+            <h3 class="card-title" id="domains-list-title">Domain Internal Aktif</h3>
             <div id="domains-list" class="chip-list"></div>
           </div>
         </div>
@@ -143,7 +148,7 @@
           <header class="view-header">
             <div>
               <h2>Profil VPN</h2>
-              <p class="muted">Kelola gateway, kredensial, dan daftar halaman internal untuk tiap profil.</p>
+              <p class="muted">Kelola gateway dan kredensial tiap profil. Daftar halaman internal berlaku global di menu Allowlist.</p>
             </div>
             <div class="header-actions">
               <button type="button" class="btn ghost" id="btn-open-import">Impor Konfigurasi</button>
@@ -157,7 +162,7 @@
           <header class="view-header">
             <div>
               <h2 id="editor-title">Tambah Profil</h2>
-              <p class="muted" id="editor-subtitle">Isi data gateway dan daftar halaman internal yang ingin diakses lewat VPN.</p>
+              <p class="muted" id="editor-subtitle">Isi data gateway dan kredensial profil. Allowlist halaman internal diatur global di menu Allowlist.</p>
             </div>
             <div class="header-actions">
               <button type="button" class="btn ghost" id="btn-editor-back">Kembali ke Daftar</button>
@@ -223,23 +228,42 @@
               </label>
             </div>
 
-            <div class="editor-columns">
-              <div class="field grow">
-                <label for="pf-allowlist">Daftar Halaman Internal (Allowlist)</label>
-                <textarea id="pf-allowlist" rows="12" spellcheck="false" placeholder="# Contoh:&#10;10.0.0.0/8&#10;10.1.2.3&#10;gitlab.example.com&#10;*.example.co.id"></textarea>
-                <span class="hint">Satu entri per baris: CIDR IPv4 (<code>10.0.0.0/8</code>), IP tunggal (<code>10.1.2.3</code>), domain (<code>gitlab.example.com</code>), atau suffix (<code>*.example.co.id</code> / <code>.example.co.id</code>). Baris berawalan <code>#</code> adalah komentar.</span>
-              </div>
-              <div class="preview-panel">
-                <h4>Pratinjau Allowlist</h4>
-                <div id="allowlist-preview" class="allowlist-preview"></div>
-              </div>
-            </div>
+            <p class="hint">Allowlist halaman internal (domain, URL, IP, atau CIDR) berlaku global untuk semua profil dan diatur di menu <strong>Allowlist</strong>.</p>
 
             <div class="form-actions">
               <button type="button" class="btn ghost" id="btn-editor-cancel">Batal</button>
               <button type="submit" class="btn primary" id="btn-editor-save">Simpan Profil</button>
             </div>
           </form>
+        </div>
+      </section>
+
+      <!-- ============================ ALLOWLIST ============================ -->
+      <section class="view" id="view-allowlist" data-view="allowlist">
+        <header class="view-header">
+          <div>
+            <h2>Allowlist Global</h2>
+            <p class="muted">Daftar halaman internal (domain, URL, IP, atau CIDR) yang diakses lewat VPN. Berlaku untuk semua profil dan langsung dipakai saat menghubungkan.</p>
+          </div>
+        </header>
+
+        <div class="card editor-form">
+          <div class="editor-columns">
+            <div class="field grow">
+              <label for="global-allowlist">Daftar Halaman Internal (Allowlist)</label>
+              <textarea id="global-allowlist" rows="16" spellcheck="false" placeholder="# Contoh:&#10;10.*&#10;192.168.*&#10;10.0.0.0/8&#10;10.1.2.3&#10;gitlab.example.com&#10;*.domain.com"></textarea>
+              <span class="hint">Satu entri per baris: wildcard IPv4 (<code>10.*</code>, <code>10.1.*</code>, <code>192.168.*</code>, <code>10.1.2.*</code>), CIDR (<code>10.0.0.0/8</code>), IP tunggal, domain (<code>gitlab.example.com</code>), wildcard domain (<code>*.domain.com</code> atau <code>.domain.com</code>), atau URL. Baris berawalan <code>#</code> adalah komentar. Wildcard IPv4 seperti <code>10.*</code> dikonversi menjadi CIDR <code>10.0.0.0/8</code>.</span>
+            </div>
+            <div class="preview-panel">
+              <h4>Pratinjau Allowlist</h4>
+              <div id="global-allowlist-preview" class="allowlist-preview"></div>
+            </div>
+          </div>
+
+          <div class="form-actions">
+            <button type="button" class="btn ghost" id="btn-allowlist-reload">Muat Ulang</button>
+            <button type="button" class="btn primary" id="btn-allowlist-save">Simpan Allowlist</button>
+          </div>
         </div>
       </section>
 
@@ -353,11 +377,13 @@
         </div>
         <div class="import-actions">
           <button type="button" class="btn" id="btn-import-preview">Pratinjau</button>
+          <span class="hint">Ekspor XML FortiClient dengan beberapa koneksi SSL-VPN: klik Pratinjau lalu Impor Semua Koneksi.</span>
         </div>
         <div id="import-preview" class="import-preview hidden"></div>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn ghost" data-close-modal="modal-import">Tutup</button>
+        <button type="button" class="btn ghost hidden" id="btn-import-save-all" disabled>Impor Semua Koneksi</button>
         <button type="button" class="btn primary" id="btn-import-save" disabled>Simpan Profil</button>
       </div>
     </div>
