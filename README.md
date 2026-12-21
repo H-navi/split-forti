@@ -74,11 +74,12 @@ Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `
 ```text
 .
 ├── README.md                     # ikhtisar dan mulai cepat
-├── ANALISIS-KEBUTUHAN.md         # analisis kebutuhan dan keputusan desain
-├── ARSITEKTUR.md                 # arsitektur, kontrak data, alur, keamanan
-├── RENCANA-IMPLEMENTASI.md       # rencana bertahap dan status
-├── PANDUAN-PENGGUNA.md           # panduan pemakaian dan troubleshooting
-├── THIRD-PARTY-NOTICES.md        # lisensi komponen pihak ketiga
+├── docs/                         # dokumen proyek (tidak dilacak Git)
+│   ├── ANALISIS-KEBUTUHAN.md     # analisis kebutuhan dan keputusan desain
+│   ├── ARSITEKTUR.md             # arsitektur, kontrak data, alur, keamanan
+│   ├── RENCANA-IMPLEMENTASI.md   # rencana bertahap dan status
+│   ├── PANDUAN-PENGGUNA.md       # panduan pemakaian dan troubleshooting
+│   └── THIRD-PARTY-NOTICES.md    # lisensi komponen pihak ketiga
 └── src-tauri/
     ├── Cargo.toml
     ├── build.rs
@@ -94,7 +95,7 @@ Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `
 └── ui/                           # frontend statis (HTML/CSS/JS)
 ```
 
-Folder referensi `/docs/` dan `/paket-openconnect-split/` tidak dilacak Git (lihat `.gitignore`).
+Folder `/docs/` (berisi dokumen proyek dan berkas referensi) serta `/paket-openconnect-split/` tidak dilacak Git (lihat `.gitignore`).
 
 ## Keamanan dan batasan
 
@@ -103,11 +104,3 @@ Folder referensi `/docs/` dan `/paket-openconnect-split/` tidak dilacak Git (lih
 - Server certificate pin sangat disarankan. Tanpa pin, `openconnect` memakai validasi CA sistem.
 - Domain internal membutuhkan DNS internal yang dikirim server VPN. Jika server tidak mengirim DNS dan tidak ada IP/CIDR, koneksi dianggap gagal (tidak pernah jatuh diam-diam ke full tunnel).
 - `openconnect.exe` dihentikan dengan terminate saat **Putuskan**; OS menghancurkan adapter Wintun beserta rutenya. Aturan NRPT dan rute host gateway dibersihkan oleh aplikasi. Sisa aturan akibat crash dibersihkan saat aplikasi dimulai kembali.
-
-## Dokumentasi lengkap
-
-- [ANALISIS-KEBUTUHAN.md](ANALISIS-KEBUTUHAN.md) — kebutuhan fungsional/nonfungsional, analisis referensi, risiko.
-- [ARSITEKTUR.md](ARSITEKTUR.md) — rancangan teknis, state machine, format berkas, kontrak perintah/event.
-- [RENCANA-IMPLEMENTASI.md](RENCANA-IMPLEMENTASI.md) — tahapan eksekusi, kriteria penerimaan, status.
-- [PANDUAN-PENGGUNA.md](PANDUAN-PENGGUNA.md) — instalasi, pemakaian, impor, troubleshooting.
-- [THIRD-PARTY-NOTICES.md](THIRD-PARTY-NOTICES.md) — lisensi OpenConnect, vpnc-scripts, Wintun, dan dependensi lain.
