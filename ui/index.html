@@ -95,6 +95,21 @@
             <select id="dashboard-profile"></select>
           </div>
 
+          <div class="connect-steps hidden" id="connect-steps" aria-live="polite">
+            <div class="connect-steps-head">
+              <span class="connect-steps-title" id="connect-step-current">Menyiapkan koneksi</span>
+              <span class="connect-steps-detail" id="connect-step-detail"></span>
+            </div>
+            <ol class="connect-step-list" id="connect-step-list">
+              <li data-index="0" data-step="prepare"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Menyiapkan koneksi</span></li>
+              <li data-index="1" data-step="starting"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Menjalankan OpenConnect</span></li>
+              <li data-index="2" data-step="authenticating"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Autentikasi &amp; verifikasi</span></li>
+              <li data-index="3" data-step="tunnel"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Membentuk terowongan</span></li>
+              <li data-index="4" data-step="applying_routes"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Menerapkan rute &amp; DNS</span></li>
+              <li data-index="5" data-step="ready"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Sesi siap</span></li>
+            </ol>
+          </div>
+
           <div id="status-error" class="alert error hidden" role="alert"></div>
           <div id="status-warnings" class="alert warning hidden"></div>
           <div id="status-prompt" class="alert prompt hidden"></div>
@@ -317,6 +332,7 @@
           <span>Simpan password ke Windows Credential Manager</span>
         </label>
         <p class="hint" id="connect-remember-hint"></p>
+        <p class="connect-progress hidden" id="connect-progress" role="status"></p>
       </div>
       <div class="modal-foot">
         <button type="button" class="btn ghost" data-close-modal="modal-connect">Batal</button>

@@ -60,28 +60,31 @@ impl StatusObserver for TauriObserver {
     }
 }
 
-/// Gerbang agar perintah `connect` menunggu pembersihan NRPT sisa saat startup
-/// selesai, sehingga pembersihan tidak menghapus aturan milik sesi baru.
+/// Gerbang latch agar semua perintah `connect` menunggu pembersihan NRPT sisa
+/// saat startup selesai, lalu panggilan berikutnya langsung lolos. Memakai
+/// `watch` (bukan `Semaphore::forget`) supaya izin tidak habis setelah waiter
+/// pertama: koneksi kedua setelah disconnect tidak boleh menunggu selamanya.
 struct CleanupGate {
-    semaphore: tokio::sync::Semaphore,
+    done_tx: tokio::sync::watch::Sender<bool>,
+    done_rx: tokio::sync::watch::Receiver<bool>,
 }
 
 impl CleanupGate {
     fn new() -> Self {
-        Self {
-            semaphore: tokio::sync::Semaphore::new(0),
-        }
+        let (done_tx, done_rx) = tokio::sync::watch::channel(false);
+        Self { done_tx, done_rx }
     }
 
     fn signal(&self) {
-        self.semaphore.add_permits(1);
+        self.done_tx.send_replace(true);
     }
 
     async fn wait(&self) {
-        if let Ok(permit) = self.semaphore.acquire().await {
-            // Pertahankan izin agar panggilan berikutnya langsung lolos.
-            permit.forget();
+        let mut rx = self.done_rx.clone();
+        if *rx.borrow() {
+            return;
         }
+        let _ = rx.wait_for(|done| *done).await;
     }
 }
 
@@ -457,4 +460,48 @@ pub fn run() {
         ])
         .run(tauri::generate_context!())
         .expect("gagal menjalankan aplikasi SplitForti");
+}
+
+#[cfg(test)]
+mod tests {
+    use super::CleanupGate;
+    use std::sync::Arc;
+    use std::time::Duration;
+
+    #[tokio::test]
+    async fn cleanup_gate_wakes_waiters_and_allows_repeated_connects() {
+        let gate = Arc::new(CleanupGate::new());
+
+        // Sebelum pembersihan startup selesai, wait harus menunggu.
+        assert!(
+            tokio::time::timeout(Duration::from_millis(30), gate.wait())
+                .await
+                .is_err()
+        );
+
+        let waiter_a = {
+            let gate = gate.clone();
+            tokio::spawn(async move { gate.wait().await })
+        };
+        let waiter_b = {
+            let gate = gate.clone();
+            tokio::spawn(async move { gate.wait().await })
+        };
+        tokio::task::yield_now().await;
+        gate.signal();
+
+        tokio::time::timeout(Duration::from_secs(1), async {
+            waiter_a.await.unwrap();
+            waiter_b.await.unwrap();
+        })
+        .await
+        .expect("semua waiter harus bangun setelah signal");
+
+        // Regresi: koneksi kedua setelah disconnect tidak boleh menggantung.
+        for _ in 0..3 {
+            tokio::time::timeout(Duration::from_millis(200), gate.wait())
+                .await
+                .expect("wait berikutnya harus langsung lolos");
+        }
+    }
 }

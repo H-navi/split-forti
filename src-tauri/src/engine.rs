@@ -15,8 +15,8 @@ use tokio::process::{Child, ChildStdin, Command};
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio::time::{interval, timeout, MissedTickBehavior};
 
-use crate::log_parser::{StreamEvent, StreamParser};
-use crate::models::{ConnectionPhase, LogEntry, VpnStatus};
+use crate::log_parser::{extract_connected_ip, StreamEvent, StreamParser};
+use crate::models::{ConnectionPhase, ConnectionStep, LogEntry, VpnStatus};
 use crate::network::NetworkConfigurator;
 use crate::paths::apply_no_window_tokio;
 use crate::runtime_info::RuntimeInfo;
@@ -120,6 +120,10 @@ impl VpnEngine {
             st.current_session_id = Some(session_id);
             let status = VpnStatus {
                 phase: ConnectionPhase::Connecting,
+                step: ConnectionStep::Starting,
+                step_detail: Some(
+                    "Menjalankan proses openconnect dan menyiapkan kanal input/output.".into(),
+                ),
                 active_profile_id: Some(spec.profile_id.clone()),
                 active_profile_name: Some(spec.profile_name.clone()),
                 ..VpnStatus::default()
@@ -173,6 +177,8 @@ impl VpnEngine {
             if st.session.is_none() {
                 // State tidak konsisten (mis. sesi sudah selesai): pulihkan.
                 st.status.phase = ConnectionPhase::Disconnected;
+                st.status.step = ConnectionStep::Idle;
+                st.status.step_detail = None;
                 st.status.prompt = None;
                 let s = st.status.clone();
                 drop(st);
@@ -185,6 +191,10 @@ impl VpnEngine {
                 .and_then(|session| session.cancel_tx.take());
             let status = if st.status.phase != ConnectionPhase::Disconnecting {
                 st.status.phase = ConnectionPhase::Disconnecting;
+                st.status.step = ConnectionStep::Disconnecting;
+                st.status.step_detail = Some(
+                    "Menghentikan proses openconnect dan membersihkan rute serta aturan NRPT.".into(),
+                );
                 st.status.prompt = None;
                 Some(st.status.clone())
             } else if st.status.prompt.take().is_some() {
@@ -255,6 +265,13 @@ impl VpnEngine {
         let status = {
             let mut st = self.lock();
             if st.current_session_id == Some(session_id) && st.status.prompt.take().is_some() {
+                if st.status.phase == ConnectionPhase::Connecting {
+                    st.status.step = ConnectionStep::Authenticating;
+                    st.status.step_detail = Some(
+                        "Jawaban verifikasi terkirim; menunggu server melanjutkan autentikasi."
+                            .into(),
+                    );
+                }
                 Some(st.status.clone())
             } else {
                 None
@@ -336,7 +353,40 @@ where
     status
 }
 
+/// Perbarui tahap koneksi hanya untuk sesi yang masih aktif dan tidak sedang
+/// diputus. Mengembalikan status baru bila ada perubahan.
+fn set_step(
+    shared: &Shared,
+    session_id: u64,
+    step: ConnectionStep,
+    detail: impl Into<String>,
+) -> Option<VpnStatus> {
+    let detail = detail.into();
+    let next_detail = if detail.is_empty() {
+        None
+    } else {
+        Some(detail)
+    };
+    mutate_status(shared, session_id, move |status| {
+        if status.phase == ConnectionPhase::Disconnected {
+            return false;
+        }
+        if status.phase == ConnectionPhase::Disconnecting
+            && step != ConnectionStep::Disconnecting
+        {
+            return false;
+        }
+        if status.step == step && status.step_detail == next_detail {
+            return false;
+        }
+        status.step = step;
+        status.step_detail = next_detail;
+        true
+    })
+}
+
 fn set_prompt(shared: &Shared, session_id: u64, prompt: crate::models::AuthPrompt) {
+    let detail = format!("Menunggu jawaban verifikasi: {}", prompt.message);
     mutate_status(shared, session_id, |status| {
         if matches!(
             status.phase,
@@ -344,6 +394,10 @@ fn set_prompt(shared: &Shared, session_id: u64, prompt: crate::models::AuthPromp
         ) && status.prompt.as_ref() != Some(&prompt)
         {
             status.prompt = Some(prompt);
+            if status.phase == ConnectionPhase::Connecting {
+                status.step = ConnectionStep::Authenticating;
+                status.step_detail = Some(detail);
+            }
             true
         } else {
             false
@@ -360,7 +414,36 @@ fn process_events(
 ) {
     for event in events {
         match event {
-            StreamEvent::Line(line) => emit_log(shared, stream_name, line),
+            StreamEvent::Line(line) => {
+                emit_log(shared, stream_name, line.clone());
+                if update_prompt {
+                    if let Some(ip) = extract_connected_ip(&line) {
+                        mutate_status(shared, session_id, |status| {
+                            if status.phase != ConnectionPhase::Connecting
+                                || !matches!(
+                                    status.step,
+                                    ConnectionStep::Starting
+                                        | ConnectionStep::Authenticating
+                                        | ConnectionStep::Tunnel
+                                )
+                            {
+                                return false;
+                            }
+                            let detail = format!(
+                                "OpenConnect melaporkan IP {ip}; menunggu detail rute dan DNS dari gateway."
+                            );
+                            if status.step == ConnectionStep::Tunnel
+                                && status.step_detail.as_deref() == Some(detail.as_str())
+                            {
+                                return false;
+                            }
+                            status.step = ConnectionStep::Tunnel;
+                            status.step_detail = Some(detail);
+                            true
+                        });
+                    }
+                }
+            }
             StreamEvent::Prompt(prompt) => {
                 if update_prompt {
                     set_prompt(shared, session_id, prompt);
@@ -503,6 +586,8 @@ fn finish_session(
             st.current_session_id = None;
             let mut status = st.status.clone();
             status.phase = ConnectionPhase::Disconnected;
+            status.step = ConnectionStep::Idle;
+            status.step_detail = None;
             status.active_profile_id = None;
             status.active_profile_name = None;
             status.assigned_ip = None;
@@ -573,6 +658,15 @@ async fn run_session(
     tokio::spawn(read_stream(stderr, ChildStream::Stderr, stream_tx.clone()));
     drop(stream_tx);
 
+    // Proses sudah berjalan; tahap berikutnya adalah menunggu autentikasi
+    // server (OTP/2FA bila diminta) dan detail sesi dari berkas info.
+    set_step(
+        &shared,
+        session_id,
+        ConnectionStep::Authenticating,
+        "Menunggu autentikasi server; masukkan OTP/2FA bila diminta.",
+    );
+
     let mut stdout_parser = StreamParser::new();
     let mut stderr_parser = StreamParser::new();
     let mut ticker = interval(Duration::from_millis(100));
@@ -590,6 +684,11 @@ async fn run_session(
                         || status.phase == ConnectionPhase::Connecting
                     {
                         status.phase = ConnectionPhase::Disconnecting;
+                        status.step = ConnectionStep::Disconnecting;
+                        status.step_detail = Some(
+                            "Menghentikan proses openconnect dan membersihkan rute serta aturan NRPT."
+                                .into(),
+                        );
                         status.prompt = None;
                         true
                     } else if status.prompt.take().is_some() {
@@ -645,6 +744,19 @@ async fn run_session(
                                     break;
                                 }
 
+                                // Info sesi valid: tampilkan tahap penerapan rute/NRPT
+                                // sebelum operasi blocking dijalankan.
+                                set_step(
+                                    &shared,
+                                    session_id,
+                                    ConnectionStep::ApplyingRoutes,
+                                    format!(
+                                        "Menerapkan {} rute split dan {} aturan NRPT...",
+                                        spec.allowed_routes.len(),
+                                        spec.internal_domains.len()
+                                    ),
+                                );
+
                                 let network = shared.network.clone();
                                 let domains = spec.internal_domains.clone();
                                 let dns = info.internal_ip4_dns.clone();
@@ -675,6 +787,11 @@ async fn run_session(
                                         return false;
                                     }
                                     status.phase = ConnectionPhase::Connected;
+                                    status.step = ConnectionStep::Ready;
+                                    status.step_detail = Some(
+                                        "Sesi siap; rute split dan aturan NRPT sudah diterapkan."
+                                            .into(),
+                                    );
                                     status.assigned_ip = info.internal_ip4_address.clone();
                                     status.interface = Some(info.tundev.clone());
                                     status.dns_servers = info.internal_ip4_dns.clone();
@@ -772,6 +889,15 @@ async fn run_session(
         false,
     );
 
+    if cancelled {
+        set_step(
+            &shared,
+            session_id,
+            ConnectionStep::Disconnecting,
+            "Membersihkan aturan NRPT dan rute gateway...",
+        );
+    }
+
     // NRPT selalu dibersihkan, termasuk saat connect gagal. Rute host gateway
     // mungkin tertinggal bila proses dihentikan paksa (atau wrapper sudah
     // sempat berjalan sebelum sesi divalidasi), jadi pembersihannya best-effort.
@@ -854,6 +980,15 @@ mod tests {
                 .map(|l| format!("[{}] {}", l.stream, l.line))
                 .collect::<Vec<_>>()
                 .join("\n")
+        }
+
+        fn steps_seen(&self) -> Vec<ConnectionStep> {
+            self.statuses
+                .lock()
+                .unwrap()
+                .iter()
+                .map(|status| status.step)
+                .collect()
         }
     }
 
@@ -1016,12 +1151,25 @@ mod tests {
         h.engine
             .begin(h.spec("basic"), "rahasia-sekali".into())
             .unwrap();
+        let starting = h.engine.status();
+        assert_eq!(starting.step, ConnectionStep::Starting);
+        assert!(starting
+            .step_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("openconnect"));
 
         // Prompt OTP muncul dari stderr tanpa newline.
         let prompting = h
             .wait_for("prompt OTP", |s| s.prompt.is_some())
             .await;
         assert_eq!(prompting.phase, ConnectionPhase::Connecting);
+        assert_eq!(prompting.step, ConnectionStep::Authenticating);
+        assert!(prompting
+            .step_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Token:"));
         let prompt = prompting.prompt.clone().unwrap();
         assert_eq!(prompt.kind, PromptKind::Otp);
         assert_eq!(prompt.message, "Token:");
@@ -1051,6 +1199,28 @@ mod tests {
         assert_eq!(connected.domains, vec![".example.co.id"]);
         assert_eq!(connected.last_error, None);
         assert_eq!(connected.prompt, None);
+        assert_eq!(connected.step, ConnectionStep::Ready);
+        assert!(connected
+            .step_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Sesi siap"));
+
+        // Tahap nyata dilaporkan berurutan ke observer (termasuk tunnel dari
+        // baris "Connected as" dan penerapan rute/NRPT sebelum Connected).
+        let steps = h.observer.steps_seen();
+        for expected in [
+            ConnectionStep::Starting,
+            ConnectionStep::Authenticating,
+            ConnectionStep::Tunnel,
+            ConnectionStep::ApplyingRoutes,
+            ConnectionStep::Ready,
+        ] {
+            assert!(
+                steps.contains(&expected),
+                "tahap {expected:?} tidak muncul; urutan: {steps:?}"
+            );
+        }
 
         // Fake process menerima password baris pertama dan jawaban OTP.
         let out = fs::read_to_string(&h.out_path).unwrap();
@@ -1074,13 +1244,23 @@ mod tests {
 
         // Putuskan: kembali ke Disconnected tanpa error, NRPT dibersihkan.
         h.engine.request_disconnect().unwrap();
+        let disconnecting = h.engine.status();
+        assert_eq!(disconnecting.step, ConnectionStep::Disconnecting);
+        assert!(disconnecting
+            .step_detail
+            .as_deref()
+            .unwrap_or_default()
+            .contains("Menghentikan"));
         let disconnected = h.wait_disconnected().await;
         assert_eq!(disconnected.last_error, None);
+        assert_eq!(disconnected.step, ConnectionStep::Idle);
+        assert_eq!(disconnected.step_detail, None);
         assert_eq!(disconnected.active_profile_id, None);
         assert_eq!(disconnected.assigned_ip, None);
         assert!(disconnected.dns_servers.is_empty());
         assert!(disconnected.routes.is_empty());
         assert!(disconnected.domains.is_empty());
+        assert!(h.observer.steps_seen().contains(&ConnectionStep::Disconnecting));
         assert!(h.network.cleanup_count.load(Ordering::SeqCst) >= 1);
         assert_eq!(
             h.network.removed_gateways.lock().unwrap().as_slice(),

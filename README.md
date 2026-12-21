@@ -14,6 +14,7 @@ Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build 
 - **Profil tersimpan** di `%APPDATA%\SplitForti\profiles.json`, dengan penulisan atomik.
 - **Sidecar OpenConnect terbundel** (OpenConnect 9.21 + DLL + `wintun.dll` + `vpnc-script-win.js`), tanpa FortiClient dan tanpa WSL.
 - **System tray**, modal OTP, menu **Allowlist** global dengan pratinjau, konsol log, dan status koneksi real-time.
+- **Keterangan langkah koneksi**: saat menghubungkan, modal menampilkan progres preflight (langkah 1/6) dan dasbor menampilkan panel enam langkah nyata (Menyiapkan koneksi, Menjalankan OpenConnect, Autentikasi & verifikasi, Membentuk terowongan, Menerapkan rute & DNS, Sesi siap) beserta detail tahap dari backend. Setelah koneksi dibatalkan/diputus, profil lain dapat langsung dihubungkan tanpa restart dan tombol modal kembali siap.
 - **UAC**: executable dibuka dengan manifest `asInvoker`; saat aplikasi dibuka muncul dialog konfirmasi **Jalankan sebagai Administrator?**. Bila dipilih, aplikasi dijalankan ulang lewat UAC (`runas`) agar dapat membuat adapter Wintun, rute, dan aturan NRPT. Anda juga dapat lanjut tanpa Administrator untuk mengelola profil/allowlist.
 
 ## Mulai cepat
@@ -53,8 +54,8 @@ Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. 
    ```
 
 3. Simpan allowlist, simpan profil, isi password (centang simpan ke Credential Manager bila perlu).
-4. Klik **Hubungkan**. Jika server meminta OTP, masukkan kode pada dialog yang muncul.
-5. Klik **Putuskan** untuk menghentikan VPN dan membersihkan aturan NRPT.
+4. Klik **Hubungkan**. Tombol menampilkan **Menyiapkan…** dengan progres langkah 1/6, lalu dasbor menampilkan panel langkah nyata selama **Menghubungkan** hingga **Sesi siap**. Jika server meminta OTP, masukkan kode pada dialog yang muncul.
+5. Klik **Putuskan** untuk menghentikan VPN dan membersihkan aturan NRPT. Anda dapat langsung menghubungkan profil lain setelah status kembali **Terputus**.
 
 ## Format yang didukung saat impor
 

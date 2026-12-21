@@ -166,6 +166,21 @@ pub enum ConnectionPhase {
     Disconnecting,
 }
 
+/// Tahap nyata di dalam proses menghubungkan, dikirim ke UI sebagai
+/// keterangan langkah. `Idle` dipakai saat tidak ada sesi/percobaan.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionStep {
+    #[default]
+    Idle,
+    Starting,
+    Authenticating,
+    Tunnel,
+    ApplyingRoutes,
+    Ready,
+    Disconnecting,
+}
+
 /// Jenis prompt interaktif dari `openconnect`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
@@ -185,6 +200,13 @@ pub struct AuthPrompt {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct VpnStatus {
     pub phase: ConnectionPhase,
+    /// Tahap nyata yang sedang berjalan (lihat [`ConnectionStep`]).
+    #[serde(default)]
+    pub step: ConnectionStep,
+    /// Keterangan singkat untuk tahap saat ini, berasal dari kejadian nyata
+    /// di engine (bukan timer).
+    #[serde(default)]
+    pub step_detail: Option<String>,
     pub active_profile_id: Option<String>,
     pub active_profile_name: Option<String>,
     pub assigned_ip: Option<String>,
@@ -201,6 +223,10 @@ impl VpnStatus {
     pub fn connecting(profile: &VpnProfile) -> Self {
         Self {
             phase: ConnectionPhase::Connecting,
+            step: ConnectionStep::Starting,
+            step_detail: Some(
+                "Menjalankan proses openconnect dan menyiapkan kanal input/output.".into(),
+            ),
             active_profile_id: Some(profile.id.clone()),
             active_profile_name: Some(profile.name.clone()),
             ..Self::default()

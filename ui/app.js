@@ -18,6 +18,36 @@
     disconnecting: 'Memutuskan…',
   };
 
+  // Keterangan langkah koneksi; urutannya sama dengan daftar di index.html
+  // (langkah 0 "Menyiapkan koneksi" selesai saat perintah connect diterima).
+  const CONNECT_STEP_META = {
+    starting: {
+      label: 'Menjalankan OpenConnect',
+      hint: 'Menjalankan proses openconnect dan menyiapkan kanal sesi.',
+    },
+    authenticating: {
+      label: 'Autentikasi & verifikasi',
+      hint: 'Menunggu autentikasi server; OTP/2FA diminta bila diperlukan.',
+    },
+    tunnel: {
+      label: 'Membentuk terowongan',
+      hint: 'OpenConnect terhubung; menunggu detail rute dan DNS dari gateway.',
+    },
+    applying_routes: {
+      label: 'Menerapkan rute & DNS',
+      hint: 'Memasang rute split dan aturan NRPT.',
+    },
+    ready: {
+      label: 'Sesi siap',
+      hint: 'Rute split dan aturan NRPT sudah aktif.',
+    },
+  };
+  const CONNECT_STEP_ORDER = ['starting', 'authenticating', 'tunnel', 'applying_routes', 'ready'];
+  const CONNECT_STEP_TOTAL = 6;
+  const CONNECT_IDLE_LABEL = 'Hubungkan';
+  const CONNECT_PREFLIGHT_TEXT =
+    'Langkah 1/6 - Menyiapkan koneksi: memvalidasi profil, allowlist, kredensial, dan berkas rute...';
+
   const PROTOCOL_LABEL = {
     fortinet: 'Fortinet',
     anyconnect: 'AnyConnect',
@@ -292,6 +322,25 @@
       button.textContent = idle;
       delete button.dataset.idleText;
     }
+  }
+
+  // Kembalikan tombol submit modal hubungkan ke keadaan idle. Dipanggil saat
+  // modal dibuka dan di blok finally agar label tidak pernah tertinggal di
+  // "Menyiapkan..."/"Menghubungkan..." setelah percobaan sebelumnya selesai.
+  function resetConnectSubmit() {
+    const button = $('connect-submit');
+    if (!button) return;
+    button.disabled = false;
+    button.classList.remove('is-busy');
+    button.textContent = CONNECT_IDLE_LABEL;
+    delete button.dataset.idleText;
+  }
+
+  function setConnectProgress(visible, text) {
+    const progress = $('connect-progress');
+    if (!progress) return;
+    progress.textContent = visible ? text || CONNECT_PREFLIGHT_TEXT : '';
+    progress.classList.toggle('hidden', !visible);
   }
 
   function openConfirm(options) {
@@ -592,10 +641,51 @@
     }
   }
 
+  function renderConnectionSteps(status, phase) {
+    const panel = $('connect-steps');
+    if (!panel) return;
+    const show = phase === 'connecting' || phase === 'connected';
+    panel.classList.toggle('hidden', !show);
+    if (!show) return;
+    panel.dataset.phase = phase;
+
+    const rawStep = status && typeof status.step === 'string' ? status.step : '';
+    const isReady = phase === 'connected' || rawStep === 'ready';
+    const orderIndex = CONNECT_STEP_ORDER.indexOf(rawStep);
+    const currentIndex = isReady ? CONNECT_STEP_TOTAL - 1 : Math.max(0, orderIndex + 1);
+    const items = $('connect-step-list').querySelectorAll('li[data-index]');
+    items.forEach((item) => {
+      const index = Number(item.dataset.index);
+      const done = isReady || index < currentIndex;
+      const current = !isReady && index === currentIndex;
+      item.classList.toggle('is-done', done);
+      item.classList.toggle('is-current', current);
+      if (current) item.setAttribute('aria-current', 'step');
+      else item.removeAttribute('aria-current');
+    });
+
+    const title = $('connect-step-current');
+    const detail = $('connect-step-detail');
+    const meta = CONNECT_STEP_META[rawStep] || CONNECT_STEP_META.starting;
+    if (isReady) {
+      title.textContent = 'Sesi siap';
+      detail.textContent = (status && status.step_detail) || CONNECT_STEP_META.ready.hint;
+    } else {
+      const label = orderIndex >= 0 ? meta.label : 'Menyiapkan koneksi';
+      title.textContent =
+        status && status.prompt
+          ? 'Menunggu jawaban verifikasi'
+          : 'Langkah ' + (currentIndex + 1) + '/' + CONNECT_STEP_TOTAL + ' - ' + label;
+      detail.textContent = (status && status.step_detail) || meta.hint;
+    }
+  }
+
   function renderStatus() {
     const s =
       state.status || {
         phase: 'disconnected',
+        step: 'idle',
+        step_detail: null,
         active_profile_id: null,
         active_profile_name: null,
         assigned_ip: null,
@@ -625,10 +715,12 @@
     let title = 'VPN belum terhubung';
     let subtitle = 'Pilih profil lalu hubungkan untuk mengaktifkan rute dan DNS internal.';
     if (phase === 'connecting') {
+      const stepHint =
+        s.step_detail ||
+        (CONNECT_STEP_META[s.step] && CONNECT_STEP_META[s.step].hint) ||
+        'Menyiapkan koneksi...';
       title = 'Menghubungkan ke ' + profileName + '…';
-      subtitle = s.prompt
-        ? 'openconnect menunggu jawaban verifikasi Anda.'
-        : 'Menjalankan openconnect dan menunggu sesi siap.';
+      subtitle = s.prompt ? 'openconnect menunggu jawaban verifikasi Anda.' : stepHint;
     } else if (phase === 'connected') {
       title = profileName + ' terhubung';
       subtitle = 'Halaman internal diarahkan lewat VPN; halaman eksternal tetap memakai koneksi internet biasa.';
@@ -640,6 +732,7 @@
     }
     $('status-title').textContent = title;
     $('status-subtitle').textContent = subtitle;
+    renderConnectionSteps(s, phase);
 
     // Tombol aksi
     const actions = [];
@@ -957,6 +1050,13 @@
       $('connect-remember-hint').textContent =
         'Centang agar password disimpan ke Windows Credential Manager untuk pemakaian berikutnya.';
     }
+    if (state.connectBusy) {
+      setButtonBusy($('connect-submit'), true, 'Menyiapkan…');
+      setConnectProgress(true);
+    } else {
+      resetConnectSubmit();
+      setConnectProgress(false);
+    }
     openModal('modal-connect', password);
   }
 
@@ -966,6 +1066,7 @@
     const item = state.profiles.find((entry) => entry.profile.id === state.connectTargetId);
     if (!item) {
       toast('error', 'Profil tidak ditemukan. Muat ulang daftar profil.');
+      setConnectProgress(false);
       hideModal('modal-connect');
       return;
     }
@@ -977,7 +1078,8 @@
       return;
     }
     state.connectBusy = true;
-    setButtonBusy($('connect-submit'), true, 'Menghubungkan…');
+    setButtonBusy($('connect-submit'), true, 'Menyiapkan…');
+    setConnectProgress(true);
     try {
       await invoke('connect', {
         profile_id: item.profile.id,
@@ -985,13 +1087,15 @@
         remember_password: Boolean(remember),
       });
       $('connect-password').value = '';
+      setConnectProgress(false);
       hideModal('modal-connect');
       switchTab('dashboard');
     } catch (err) {
+      setConnectProgress(false);
       toast('error', errMessage(err));
     } finally {
       state.connectBusy = false;
-      setButtonBusy($('connect-submit'), false, 'Hubungkan');
+      resetConnectSubmit();
     }
   }
 
