@@ -1,0 +1,254 @@
+//! Model data publik SplitForti.
+//!
+//! Modul ini sengaja tidak bergantung pada Tauri agar dapat dipakai oleh
+//! pengujian, importer, penyimpanan profil, dan engine.
+
+use serde::{Deserialize, Serialize};
+use std::fmt;
+use std::str::FromStr;
+
+pub const DEFAULT_MTU: u16 = 1354;
+pub const MIN_MTU: u16 = 576;
+pub const MAX_MTU: u16 = 1500;
+pub const DEFAULT_INTERFACE: &str = "SplitFortiVPN";
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_mtu() -> u16 {
+    DEFAULT_MTU
+}
+
+/// Protokol yang didukung `openconnect --protocol=...`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, Default)]
+#[serde(rename_all = "lowercase")]
+pub enum VpnProtocol {
+    #[default]
+    Fortinet,
+    Anyconnect,
+    Nc,
+    Gp,
+    Pulse,
+    F5,
+    Array,
+}
+
+impl VpnProtocol {
+    pub fn as_str(self) -> &'static str {
+        match self {
+            VpnProtocol::Fortinet => "fortinet",
+            VpnProtocol::Anyconnect => "anyconnect",
+            VpnProtocol::Nc => "nc",
+            VpnProtocol::Gp => "gp",
+            VpnProtocol::Pulse => "pulse",
+            VpnProtocol::F5 => "f5",
+            VpnProtocol::Array => "array",
+        }
+    }
+
+    pub fn parse(value: &str) -> Result<Self, String> {
+        match value.trim().to_ascii_lowercase().as_str() {
+            "fortinet" => Ok(VpnProtocol::Fortinet),
+            "anyconnect" => Ok(VpnProtocol::Anyconnect),
+            "nc" => Ok(VpnProtocol::Nc),
+            "gp" => Ok(VpnProtocol::Gp),
+            "pulse" => Ok(VpnProtocol::Pulse),
+            "f5" => Ok(VpnProtocol::F5),
+            "array" => Ok(VpnProtocol::Array),
+            other => Err(format!(
+                "Protokol VPN '{other}' tidak didukung (pilih: fortinet, anyconnect, nc, gp, pulse, f5, array)"
+            )),
+        }
+    }
+
+    pub const ALL: [VpnProtocol; 7] = [
+        VpnProtocol::Fortinet,
+        VpnProtocol::Anyconnect,
+        VpnProtocol::Nc,
+        VpnProtocol::Gp,
+        VpnProtocol::Pulse,
+        VpnProtocol::F5,
+        VpnProtocol::Array,
+    ];
+}
+
+impl fmt::Display for VpnProtocol {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(self.as_str())
+    }
+}
+
+impl FromStr for VpnProtocol {
+    type Err = String;
+
+    fn from_str(s: &str) -> Result<Self, Self::Err> {
+        VpnProtocol::parse(s)
+    }
+}
+
+/// Profil VPN yang disimpan ke `profiles.json`. Tidak pernah memuat password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct VpnProfile {
+    #[serde(default)]
+    pub id: String,
+    #[serde(default)]
+    pub name: String,
+    #[serde(default)]
+    pub protocol: VpnProtocol,
+    #[serde(default)]
+    pub gateway: String,
+    #[serde(default)]
+    pub username: String,
+    #[serde(default)]
+    pub server_cert: Option<String>,
+    #[serde(default)]
+    pub authgroup: Option<String>,
+    #[serde(default = "default_true")]
+    pub no_dtls: bool,
+    #[serde(default = "default_mtu")]
+    pub mtu: u16,
+    /// CIDR IPv4 kanonik, mis. `10.0.0.0/8` atau `10.1.2.3/32`.
+    #[serde(default)]
+    pub split_routes: Vec<String>,
+    /// Domain NRPT: exact `gitlab.example.com` atau suffix `.example.com`.
+    #[serde(default)]
+    pub internal_domains: Vec<String>,
+}
+
+impl Default for VpnProfile {
+    fn default() -> Self {
+        Self {
+            id: String::new(),
+            name: String::new(),
+            protocol: VpnProtocol::Fortinet,
+            gateway: String::new(),
+            username: String::new(),
+            server_cert: None,
+            authgroup: None,
+            no_dtls: true,
+            mtu: DEFAULT_MTU,
+            split_routes: Vec::new(),
+            internal_domains: Vec::new(),
+        }
+    }
+}
+
+/// Hasil parsing teks allowlist untuk pratinjau UI dan penyimpanan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct AllowlistPreview {
+    pub routes: Vec<String>,
+    pub domains: Vec<String>,
+    pub errors: Vec<String>,
+}
+
+/// Fase koneksi engine.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "snake_case")]
+pub enum ConnectionPhase {
+    #[default]
+    Disconnected,
+    Connecting,
+    Connected,
+    Disconnecting,
+}
+
+/// Jenis prompt interaktif dari `openconnect`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "lowercase")]
+pub enum PromptKind {
+    Otp,
+    Prompt,
+}
+
+/// Prompt yang menunggu jawaban pengguna.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AuthPrompt {
+    pub kind: PromptKind,
+    pub message: String,
+}
+
+/// Status koneksi yang dikirim ke UI lewat event `vpn-status`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
+pub struct VpnStatus {
+    pub phase: ConnectionPhase,
+    pub active_profile_id: Option<String>,
+    pub active_profile_name: Option<String>,
+    pub assigned_ip: Option<String>,
+    pub interface: Option<String>,
+    pub dns_servers: Vec<String>,
+    pub routes: Vec<String>,
+    pub domains: Vec<String>,
+    pub prompt: Option<AuthPrompt>,
+    pub last_error: Option<String>,
+    pub warnings: Vec<String>,
+}
+
+impl VpnStatus {
+    pub fn connecting(profile: &VpnProfile) -> Self {
+        Self {
+            phase: ConnectionPhase::Connecting,
+            active_profile_id: Some(profile.id.clone()),
+            active_profile_name: Some(profile.name.clone()),
+            ..Self::default()
+        }
+    }
+}
+
+/// Satu baris log dari `openconnect` atau aplikasi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct LogEntry {
+    pub timestamp_ms: u64,
+    /// `app`, `stdout`, atau `stderr`.
+    pub stream: String,
+    pub line: String,
+}
+
+/// Profil yang dikirim ke UI beserta status ada/tidaknya password tersimpan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ProfileListItem {
+    pub profile: VpnProfile,
+    pub has_saved_password: bool,
+}
+
+/// Hasil pratinjau impor. Password tidak pernah dimasukkan ke struct ini.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportPreview {
+    /// `openfortivpn-config`, `openfortivpn-cli`, `openconnect-config`, `openconnect-cli`.
+    pub format: String,
+    pub profile: VpnProfile,
+    pub has_password: bool,
+    pub warnings: Vec<String>,
+}
+
+/// Hasil penyimpanan hasil impor.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ImportCommitResult {
+    pub item: ProfileListItem,
+    pub format: String,
+    pub warnings: Vec<String>,
+    pub has_password_imported: bool,
+}
+
+/// Informasi aplikasi untuk UI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AppInfo {
+    pub version: String,
+    pub is_elevated: bool,
+    pub resources_ready: bool,
+    pub resources_dir: String,
+    pub openconnect_path: String,
+    pub openconnect_version: Option<String>,
+    pub config_dir: String,
+    pub runtime_dir: String,
+    pub credential_backend: String,
+}
+
+/// Data awal yang dikirim saat UI dimuat.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Bootstrap {
+    pub profiles: Vec<ProfileListItem>,
+    pub status: VpnStatus,
+    pub logs: Vec<LogEntry>,
+    pub app_info: AppInfo,
+}

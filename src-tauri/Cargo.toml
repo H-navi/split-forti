@@ -1,0 +1,21 @@
+[package]
+name = "splitforti"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.92"
+description = "Split-tunnel VPN manager untuk Windows berbasis OpenConnect"
+license = "MIT"
+publish = false
+
+[lib]
+name = "splitforti_lib"
+path = "src/lib.rs"
+crate-type = ["rlib"]
+
+[dependencies]
+base64 = "0.22"
+serde = { version = "1", features = ["derive"] }
+url = "2"
+
+[dev-dependencies]
+serde_json = "1"
