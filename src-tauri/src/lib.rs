@@ -1,6 +1,11 @@
 //! SplitForti library — backend inti aplikasi split-tunnel OpenConnect.
+//!
+//! Modul `app` berisi state dan logika perintah yang tidak bergantung pada
+//! Tauri, sedangkan modul ini merangkai aplikasi Tauri: observer event, tray,
+//! single-instance, pembersihan NRPT saat startup, dan seluruh perintah IPC.
 
 pub mod allowlist;
+pub mod app;
 pub mod credentials;
 pub mod engine;
 pub mod importers;
@@ -10,3 +15,374 @@ pub mod network;
 pub mod paths;
 pub mod runtime_info;
 pub mod store;
+
+use std::path::PathBuf;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+use std::time::Duration;
+
+use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
+use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
+use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+
+use crate::allowlist::parse_allowlist_text;
+use crate::app::{AppState, AppStateConfig, LogBuffer, MAX_LOG_ENTRIES};
+use crate::credentials::{CredentialStore, KeyringCredentialStore};
+use crate::engine::StatusObserver;
+use crate::models::{
+    AllowlistPreview, AppInfo, Bootstrap, ImportCommitResult, ImportPreview, LogEntry,
+    ProfileListItem, VpnProfile, VpnStatus,
+};
+use crate::network::{is_elevated, NetworkConfigurator, WindowsNrpt};
+use crate::paths::{resolve_resources_dir, AppPaths};
+
+const TRAY_ID: &str = "splitforti-tray";
+const TRAY_MENU_SHOW: &str = "tray-show";
+const TRAY_MENU_DISCONNECT: &str = "tray-disconnect";
+const TRAY_MENU_QUIT: &str = "tray-quit";
+
+/// Observer yang meneruskan status dan log engine ke UI lewat event Tauri
+/// sekaligus menyimpan log ke buffer di memori.
+struct TauriObserver {
+    app: AppHandle,
+    logs: Arc<LogBuffer>,
+}
+
+impl StatusObserver for TauriObserver {
+    fn on_status(&self, status: &VpnStatus) {
+        let _ = self.app.emit("vpn-status", status);
+    }
+
+    fn on_log(&self, entry: &LogEntry) {
+        self.logs.push(entry.clone());
+        let _ = self.app.emit("vpn-log", entry);
+    }
+}
+
+/// Gerbang agar perintah `connect` menunggu pembersihan NRPT sisa saat startup
+/// selesai, sehingga pembersihan tidak menghapus aturan milik sesi baru.
+struct CleanupGate {
+    semaphore: tokio::sync::Semaphore,
+}
+
+impl CleanupGate {
+    fn new() -> Self {
+        Self {
+            semaphore: tokio::sync::Semaphore::new(0),
+        }
+    }
+
+    fn signal(&self) {
+        self.semaphore.add_permits(1);
+    }
+
+    async fn wait(&self) {
+        if let Ok(permit) = self.semaphore.acquire().await {
+            // Pertahankan izin agar panggilan berikutnya langsung lolos.
+            permit.forget();
+        }
+    }
+}
+
+/// Sinyal otomatis saat thread pembersihan startup berakhir (termasuk panic).
+struct CleanupSignal(Arc<CleanupGate>);
+
+impl Drop for CleanupSignal {
+    fn drop(&mut self) {
+        self.0.signal();
+    }
+}
+
+/// State terkelola Tauri.
+struct TauriApp {
+    inner: Arc<AppState>,
+    cleanup_gate: Arc<CleanupGate>,
+    exiting: AtomicBool,
+}
+
+impl TauriApp {
+    fn new(inner: Arc<AppState>, cleanup_gate: Arc<CleanupGate>) -> Self {
+        Self {
+            inner,
+            cleanup_gate,
+            exiting: AtomicBool::new(false),
+        }
+    }
+}
+
+fn resource_candidates(app: &AppHandle) -> Vec<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Ok(resource_dir) = app.path().resource_dir() {
+        // `bundle.resources` memetakan `resources/` ke folder resource aplikasi,
+        // sehingga sidecar dapat berada di `<resource_dir>/resources` atau
+        // langsung di `<resource_dir>`.
+        candidates.push(resource_dir.join("resources"));
+        candidates.push(resource_dir);
+    }
+    candidates
+}
+
+fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
+    let handle = app.handle().clone();
+    let logs = Arc::new(LogBuffer::new(MAX_LOG_ENTRIES));
+    let observer: Arc<dyn StatusObserver> = Arc::new(TauriObserver {
+        app: handle.clone(),
+        logs: logs.clone(),
+    });
+    let network: Arc<dyn NetworkConfigurator> = Arc::new(WindowsNrpt::new());
+    let credentials: Arc<dyn CredentialStore> = Arc::new(KeyringCredentialStore::new());
+    let resources_dir = resolve_resources_dir(&resource_candidates(&handle));
+    let elevation = is_elevated();
+
+    let state = Arc::new(AppState::new(AppStateConfig {
+        paths: AppPaths::discover(),
+        resources_dir,
+        credentials,
+        network,
+        observer,
+        logs,
+        elevation,
+        credential_backend: "Windows Credential Manager".into(),
+    }));
+
+    let cleanup_gate = Arc::new(CleanupGate::new());
+    app.manage(TauriApp::new(state.clone(), cleanup_gate.clone()));
+
+    build_tray(&handle)?;
+
+    // Bersihkan berkas runtime dan aturan NRPT sisa sesi sebelumnya di latar
+    // belakang; perintah `connect` menunggu gerbang ini selesai.
+    let cleanup_state = state.clone();
+    let signal = CleanupSignal(cleanup_gate);
+    std::thread::spawn(move || {
+        let _signal = signal;
+        app::cleanup_runtime_files(cleanup_state.paths());
+        cleanup_state.startup_cleanup_nrpt();
+    });
+
+    Ok(())
+}
+
+fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
+    let show_item = MenuItem::with_id(
+        handle,
+        TRAY_MENU_SHOW,
+        "Tampilkan SplitForti",
+        true,
+        None::<&str>,
+    )?;
+    let disconnect_item = MenuItem::with_id(
+        handle,
+        TRAY_MENU_DISCONNECT,
+        "Putuskan VPN",
+        true,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(handle)?;
+    let quit_item = MenuItem::with_id(handle, TRAY_MENU_QUIT, "Keluar", true, None::<&str>)?;
+    let menu = Menu::with_items(
+        handle,
+        &[&show_item, &disconnect_item, &separator, &quit_item],
+    )?;
+
+    let mut builder = TrayIconBuilder::with_id(TRAY_ID)
+        .tooltip("SplitForti - Split-tunnel VPN")
+        .menu(&menu)
+        .show_menu_on_left_click(false)
+        .on_menu_event(|app, event| match event.id().as_ref() {
+            TRAY_MENU_SHOW => show_main_window(app),
+            TRAY_MENU_DISCONNECT => {
+                if let Some(managed) = app.try_state::<TauriApp>() {
+                    if let Err(e) = managed.inner.disconnect() {
+                        managed.inner.app_log("app", format!("Gagal memutuskan VPN: {e}"));
+                    }
+                }
+            }
+            TRAY_MENU_QUIT => request_quit(app),
+            _ => {}
+        })
+        .on_tray_icon_event(|tray, event| {
+            if let TrayIconEvent::Click {
+                button: MouseButton::Left,
+                button_state: MouseButtonState::Up,
+                ..
+            } = event
+            {
+                show_main_window(tray.app_handle());
+            }
+        });
+
+    if let Some(icon) = handle.default_window_icon() {
+        builder = builder.icon(icon.clone());
+    }
+    builder.build(handle)?;
+    Ok(())
+}
+
+fn show_main_window(app: &AppHandle) {
+    if let Some(window) = app.get_webview_window("main") {
+        let _ = window.show();
+        let _ = window.unminimize();
+        let _ = window.set_focus();
+    }
+}
+
+/// Putuskan sesi (maks. 6 detik) lalu keluar dari aplikasi.
+fn request_quit(app: &AppHandle) {
+    let Some(managed) = app.try_state::<TauriApp>() else {
+        app.exit(0);
+        return;
+    };
+    if managed.exiting.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    let state = managed.inner.clone();
+    let handle = app.clone();
+    tauri::async_runtime::spawn(async move {
+        let _ = state.engine().disconnect_and_wait(Duration::from_secs(6)).await;
+        app::cleanup_runtime_files(state.paths());
+        handle.exit(0);
+    });
+}
+
+// ---------------------------------------------------------------------------
+// Perintah Tauri (kontrak: ARSITEKTUR.md §7)
+// ---------------------------------------------------------------------------
+
+#[tauri::command]
+fn bootstrap(app: State<'_, TauriApp>) -> Bootstrap {
+    app.inner.bootstrap()
+}
+
+#[tauri::command]
+fn list_profiles(app: State<'_, TauriApp>) -> Vec<ProfileListItem> {
+    app.inner.list_profiles()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn save_profile(
+    app: State<'_, TauriApp>,
+    profile: VpnProfile,
+    allowlist_text: String,
+    password: Option<String>,
+    save_password: bool,
+) -> Result<ProfileListItem, String> {
+    app.inner
+        .save_profile(profile, &allowlist_text, password, save_password)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn delete_profile(app: State<'_, TauriApp>, id: String) -> Result<(), String> {
+    app.inner.delete_profile(&id)
+}
+
+#[tauri::command]
+fn preview_allowlist(text: String) -> AllowlistPreview {
+    parse_allowlist_text(&text)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn preview_import(
+    app: State<'_, TauriApp>,
+    content: String,
+    hint: Option<String>,
+) -> Result<ImportPreview, String> {
+    app.inner.preview_import(&content, hint.as_deref())
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn import_profile(
+    app: State<'_, TauriApp>,
+    content: String,
+    hint: Option<String>,
+    save_password: bool,
+) -> Result<ImportCommitResult, String> {
+    app.inner
+        .import_profile(&content, hint.as_deref(), save_password)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn connect(
+    app: State<'_, TauriApp>,
+    profile_id: String,
+    password: Option<String>,
+    remember_password: bool,
+) -> Result<(), String> {
+    // Pastikan pembersihan NRPT sisa saat startup selesai lebih dulu.
+    app.cleanup_gate.wait().await;
+    let state = app.inner.clone();
+    state.connect(&profile_id, password, remember_password)
+}
+
+#[tauri::command]
+fn disconnect(app: State<'_, TauriApp>) -> Result<(), String> {
+    app.inner.disconnect()
+}
+
+#[tauri::command]
+fn submit_otp(app: State<'_, TauriApp>, code: String) -> Result<(), String> {
+    app.inner.submit_otp(&code)
+}
+
+#[tauri::command]
+fn get_status(app: State<'_, TauriApp>) -> VpnStatus {
+    app.inner.status()
+}
+
+#[tauri::command]
+fn get_logs(app: State<'_, TauriApp>) -> Vec<LogEntry> {
+    app.inner.get_logs()
+}
+
+#[tauri::command]
+fn clear_logs(app: State<'_, TauriApp>) {
+    app.inner.clear_logs();
+}
+
+#[tauri::command]
+fn get_app_info(app: State<'_, TauriApp>) -> AppInfo {
+    app.inner.app_info()
+}
+
+/// Jalankan aplikasi Tauri SplitForti.
+pub fn run() {
+    tauri::Builder::default()
+        .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
+            show_main_window(app);
+        }))
+        .setup(|app| {
+            setup_app(app)?;
+            Ok(())
+        })
+        .on_window_event(|window, event| {
+            if let WindowEvent::CloseRequested { api, .. } = event {
+                if window.label() != "main" {
+                    return;
+                }
+                if let Some(managed) = window.app_handle().try_state::<TauriApp>() {
+                    if !managed.exiting.load(Ordering::SeqCst) {
+                        api.prevent_close();
+                        let _ = window.hide();
+                    }
+                }
+            }
+        })
+        .invoke_handler(tauri::generate_handler![
+            bootstrap,
+            list_profiles,
+            save_profile,
+            delete_profile,
+            preview_allowlist,
+            preview_import,
+            import_profile,
+            connect,
+            disconnect,
+            submit_otp,
+            get_status,
+            get_logs,
+            clear_logs,
+            get_app_info,
+        ])
+        .run(tauri::generate_context!())
+        .expect("gagal menjalankan aplikasi SplitForti");
+}

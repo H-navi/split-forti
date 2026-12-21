@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Izin dasar jendela utama SplitForti untuk event dan jendela.",
+  "windows": ["main"],
+  "permissions": ["core:default"]
+}

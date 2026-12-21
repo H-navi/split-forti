@@ -1,0 +1,381 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>SplitForti</title>
+  <link rel="stylesheet" href="styles.css" />
+</head>
+<body>
+  <div class="app-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-logo" aria-hidden="true">
+          <svg viewBox="0 0 64 64" width="40" height="40" role="img">
+            <defs>
+              <linearGradient id="brandGrad" x1="0" y1="0" x2="1" y2="1">
+                <stop offset="0%" stop-color="#06b6d4" />
+                <stop offset="55%" stop-color="#2563eb" />
+                <stop offset="100%" stop-color="#4338ca" />
+              </linearGradient>
+            </defs>
+            <rect x="2" y="2" width="60" height="60" rx="15" fill="url(#brandGrad)" />
+            <path d="M32 11 L16 18 V33 C16 43 23 51 32 55 C41 51 48 43 48 33 V18 Z"
+                  fill="rgba(255,255,255,0.14)" stroke="#ffffff" stroke-width="3.2" stroke-linejoin="round" />
+            <path d="M24 34 H32 L40 26 M32 34 L40 42"
+                  fill="none" stroke="#ffffff" stroke-width="3.2" stroke-linecap="round" stroke-linejoin="round" />
+            <circle cx="24" cy="34" r="3.2" fill="#ffffff" />
+            <circle cx="40" cy="26" r="3.2" fill="#ffffff" />
+            <circle cx="40" cy="42" r="3.2" fill="#ffffff" />
+          </svg>
+        </div>
+        <div class="brand-text">
+          <h1>SplitForti</h1>
+          <p>Split-tunnel VPN</p>
+        </div>
+      </div>
+
+      <nav class="nav" aria-label="Navigasi utama">
+        <button type="button" class="nav-btn is-active" data-tab="dashboard">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 13h7V4H4v9Zm0 7h7v-5H4v5Zm9 0h7v-9h-7v9Zm0-16v5h7V4h-7Z" fill="currentColor"/></svg>
+          <span>Dasbor</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="profiles">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0H5Z" fill="currentColor"/></svg>
+          <span>Profil</span>
+          <span class="nav-count" id="nav-profile-count">0</span>
+        </button>
+        <button type="button" class="nav-btn" data-tab="logs">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm3 4v2h8V8H8Zm0 4v2h8v-2H8Zm0 4v2h5v-2H8Z" fill="currentColor"/></svg>
+          <span>Log</span>
+          <span class="nav-dot" id="nav-log-dot" aria-hidden="true"></span>
+        </button>
+      </nav>
+
+      <div class="sidebar-footer">
+        <div class="sidebar-status" id="sidebar-status">
+          <span class="phase-dot" id="sidebar-phase-dot" data-phase="disconnected"></span>
+          <span id="sidebar-phase-text">Terputus</span>
+        </div>
+        <div class="app-meta" id="app-meta"></div>
+      </div>
+    </aside>
+
+    <main class="main">
+      <div id="global-banner" class="banner hidden" role="status"></div>
+
+      <!-- ============================ DASBOR ============================ -->
+      <section class="view is-active" id="view-dashboard" data-view="dashboard">
+        <header class="view-header">
+          <div>
+            <h2>Dasbor Koneksi</h2>
+            <p class="muted">Akses halaman internal lewat VPN; halaman eksternal tetap memakai koneksi internet biasa.</p>
+          </div>
+        </header>
+
+        <div class="card status-card" id="status-card">
+          <div class="status-top">
+            <div class="status-heading">
+              <span class="phase-badge" id="phase-badge" data-phase="disconnected">Terputus</span>
+              <h3 id="status-title">VPN belum terhubung</h3>
+              <p class="muted" id="status-subtitle">Pilih profil lalu hubungkan untuk mengaktifkan rute dan DNS internal.</p>
+            </div>
+            <div class="status-actions" id="status-actions">
+              <button type="button" class="btn primary" id="btn-dashboard-connect">Hubungkan VPN</button>
+            </div>
+          </div>
+
+          <div class="connect-picker" id="dashboard-picker">
+            <label for="dashboard-profile">Profil VPN</label>
+            <select id="dashboard-profile"></select>
+          </div>
+
+          <div id="status-error" class="alert error hidden" role="alert"></div>
+          <div id="status-warnings" class="alert warning hidden"></div>
+          <div id="status-prompt" class="alert prompt hidden"></div>
+        </div>
+
+        <div class="grid-stats">
+          <div class="card stat">
+            <span class="stat-label">Alamat IP</span>
+            <span class="stat-value" id="stat-ip">—</span>
+          </div>
+          <div class="card stat">
+            <span class="stat-label">Interface</span>
+            <span class="stat-value" id="stat-interface">—</span>
+          </div>
+          <div class="card stat">
+            <span class="stat-label">Rute Internal</span>
+            <span class="stat-value" id="stat-routes-count">0</span>
+          </div>
+          <div class="card stat">
+            <span class="stat-label">Domain Internal</span>
+            <span class="stat-value" id="stat-domains-count">0</span>
+          </div>
+        </div>
+
+        <div class="grid-two">
+          <div class="card">
+            <h3 class="card-title">DNS Internal</h3>
+            <div id="dns-list" class="chip-list"></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Profil Aktif</h3>
+            <dl class="kv" id="active-profile-info"></dl>
+          </div>
+        </div>
+
+        <div class="grid-two">
+          <div class="card">
+            <h3 class="card-title">Rute Internal Aktif</h3>
+            <div id="routes-list" class="chip-list"></div>
+          </div>
+          <div class="card">
+            <h3 class="card-title">Domain Internal Aktif</h3>
+            <div id="domains-list" class="chip-list"></div>
+          </div>
+        </div>
+      </section>
+
+      <!-- ============================ PROFIL ============================ -->
+      <section class="view" id="view-profiles" data-view="profiles">
+        <div id="profiles-list-panel">
+          <header class="view-header">
+            <div>
+              <h2>Profil VPN</h2>
+              <p class="muted">Kelola gateway, kredensial, dan daftar halaman internal untuk tiap profil.</p>
+            </div>
+            <div class="header-actions">
+              <button type="button" class="btn ghost" id="btn-open-import">Impor Konfigurasi</button>
+              <button type="button" class="btn primary" id="btn-add-profile">Tambah Profil</button>
+            </div>
+          </header>
+          <div id="profiles-list" class="profile-list"></div>
+        </div>
+
+        <div id="profile-editor-panel" class="hidden">
+          <header class="view-header">
+            <div>
+              <h2 id="editor-title">Tambah Profil</h2>
+              <p class="muted" id="editor-subtitle">Isi data gateway dan daftar halaman internal yang ingin diakses lewat VPN.</p>
+            </div>
+            <div class="header-actions">
+              <button type="button" class="btn ghost" id="btn-editor-back">Kembali ke Daftar</button>
+            </div>
+          </header>
+
+          <form id="profile-form" class="card editor-form" novalidate>
+            <div class="form-grid">
+              <div class="field">
+                <label for="pf-name">Nama Profil</label>
+                <input id="pf-name" type="text" maxlength="80" placeholder="mis. Kantor Pusat" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="pf-protocol">Protokol</label>
+                <select id="pf-protocol">
+                  <option value="fortinet">Fortinet FortiGate</option>
+                  <option value="anyconnect">Cisco AnyConnect</option>
+                  <option value="nc">Juniper Network Connect</option>
+                  <option value="gp">Palo Alto GlobalProtect</option>
+                  <option value="pulse">Pulse Secure</option>
+                  <option value="f5">F5 BIG-IP</option>
+                  <option value="array">Array Networks</option>
+                </select>
+              </div>
+              <div class="field">
+                <label for="pf-gateway">Gateway</label>
+                <input id="pf-gateway" type="text" spellcheck="false" placeholder="vpn.example.com:443 atau 103.229.164.113:10443" autocomplete="off" />
+                <span class="hint">Host, host:port, atau URL. Port default 443 bila tidak ditulis.</span>
+              </div>
+              <div class="field">
+                <label for="pf-username">Username</label>
+                <input id="pf-username" type="text" spellcheck="false" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="pf-password">Password</label>
+                <input id="pf-password" type="password" autocomplete="new-password" />
+                <span class="hint" id="pf-password-hint">Password tidak pernah disimpan di profiles.json; disimpan di Windows Credential Manager.</span>
+              </div>
+              <div class="field">
+                <label for="pf-mtu">MTU</label>
+                <input id="pf-mtu" type="number" min="576" max="1500" step="1" value="1354" />
+                <span class="hint">Rentang 576–1500. Default 1354.</span>
+              </div>
+              <div class="field">
+                <label for="pf-cert">Pin Sertifikat Server</label>
+                <input id="pf-cert" type="text" spellcheck="false" placeholder="pin-sha256:... atau 64 hex SHA-256" autocomplete="off" />
+                <span class="hint">Opsional. SHA-256 hex 64 karakter dikonversi menjadi <code>pin-sha256:</code>.</span>
+              </div>
+              <div class="field">
+                <label for="pf-authgroup">Auth Group</label>
+                <input id="pf-authgroup" type="text" spellcheck="false" placeholder="Opsional" autocomplete="off" />
+              </div>
+            </div>
+
+            <div class="check-row">
+              <label class="check">
+                <input type="checkbox" id="pf-no-dtls" checked />
+                <span>Nonaktifkan DTLS (<code>--no-dtls</code>)</span>
+              </label>
+              <label class="check">
+                <input type="checkbox" id="pf-save-password" checked />
+                <span>Simpan password ke Windows Credential Manager</span>
+              </label>
+            </div>
+
+            <div class="editor-columns">
+              <div class="field grow">
+                <label for="pf-allowlist">Daftar Halaman Internal (Allowlist)</label>
+                <textarea id="pf-allowlist" rows="12" spellcheck="false" placeholder="# Contoh:&#10;10.0.0.0/8&#10;10.1.2.3&#10;gitlab.example.com&#10;*.example.co.id"></textarea>
+                <span class="hint">Satu entri per baris: CIDR IPv4 (<code>10.0.0.0/8</code>), IP tunggal (<code>10.1.2.3</code>), domain (<code>gitlab.example.com</code>), atau suffix (<code>*.example.co.id</code> / <code>.example.co.id</code>). Baris berawalan <code>#</code> adalah komentar.</span>
+              </div>
+              <div class="preview-panel">
+                <h4>Pratinjau Allowlist</h4>
+                <div id="allowlist-preview" class="allowlist-preview"></div>
+              </div>
+            </div>
+
+            <div class="form-actions">
+              <button type="button" class="btn ghost" id="btn-editor-cancel">Batal</button>
+              <button type="submit" class="btn primary" id="btn-editor-save">Simpan Profil</button>
+            </div>
+          </form>
+        </div>
+      </section>
+
+      <!-- ============================ LOG ============================ -->
+      <section class="view" id="view-logs" data-view="logs">
+        <header class="view-header">
+          <div>
+            <h2>Log Konsol</h2>
+            <p class="muted">Output <code>openconnect</code> dan pesan aplikasi. Buffer menyimpan 1000 entri terakhir.</p>
+          </div>
+          <div class="header-actions">
+            <button type="button" class="btn ghost" id="btn-logs-reload">Muat Ulang</button>
+            <button type="button" class="btn ghost" id="btn-logs-clear">Bersihkan Log</button>
+          </div>
+        </header>
+        <div class="card log-card">
+          <div class="log-toolbar">
+            <div class="segmented" id="log-filters" role="group" aria-label="Filter stream log">
+              <button type="button" class="seg is-active" data-filter="all">Semua</button>
+              <button type="button" class="seg" data-filter="app">App</button>
+              <button type="button" class="seg" data-filter="stdout">stdout</button>
+              <button type="button" class="seg" data-filter="stderr">stderr</button>
+            </div>
+            <label class="check small">
+              <input type="checkbox" id="log-autoscroll" checked />
+              <span>Ikuti log terbaru</span>
+            </label>
+          </div>
+          <div class="log-console" id="log-console" role="log" aria-live="off"></div>
+        </div>
+      </section>
+    </main>
+  </div>
+
+  <!-- ============================ MODAL: HUBUNGKAN ============================ -->
+  <div class="modal-backdrop hidden" id="modal-connect" role="dialog" aria-modal="true" aria-labelledby="connect-modal-title">
+    <form class="modal" id="connect-form" novalidate>
+      <div class="modal-head">
+        <h3 id="connect-modal-title">Hubungkan VPN</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-connect" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="profile-summary" id="connect-profile-summary"></div>
+        <div class="field">
+          <label for="connect-password">Password</label>
+          <input id="connect-password" type="password" autocomplete="off" />
+          <span class="hint" id="connect-password-hint"></span>
+        </div>
+        <label class="check">
+          <input type="checkbox" id="connect-remember" />
+          <span>Simpan password ke Windows Credential Manager</span>
+        </label>
+        <p class="hint" id="connect-remember-hint"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" data-close-modal="modal-connect">Batal</button>
+        <button type="submit" class="btn primary" id="connect-submit">Hubungkan</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ============================ MODAL: PROMPT / OTP ============================ -->
+  <div class="modal-backdrop hidden" id="modal-prompt" role="dialog" aria-modal="true" aria-labelledby="prompt-title">
+    <form class="modal" id="prompt-form" novalidate>
+      <div class="modal-head">
+        <h3 id="prompt-title">Verifikasi Diperlukan</h3>
+      </div>
+      <div class="modal-body">
+        <p class="prompt-message" id="prompt-message"></p>
+        <div class="field">
+          <label for="prompt-input" id="prompt-label">Kode verifikasi</label>
+          <input id="prompt-input" type="text" autocomplete="one-time-code" spellcheck="false" />
+          <span class="hint">Jawaban dikirim langsung ke <code>openconnect</code> dan tidak dicatat ke log.</span>
+        </div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" id="prompt-cancel">Batalkan Koneksi</button>
+        <button type="submit" class="btn primary" id="prompt-submit">Kirim Jawaban</button>
+      </div>
+    </form>
+  </div>
+
+  <!-- ============================ MODAL: IMPOR ============================ -->
+  <div class="modal-backdrop hidden" id="modal-import" role="dialog" aria-modal="true" aria-labelledby="import-title">
+    <div class="modal modal-wide">
+      <div class="modal-head">
+        <h3 id="import-title">Impor Konfigurasi</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-import" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <p class="muted">Tempel isi konfigurasi <strong>openfortivpn</strong> / <strong>openconnect</strong> atau perintah CLI-nya, atau pilih berkas dari komputer. Password yang ditemukan tidak ditampilkan di pratinjau.</p>
+        <div class="import-source">
+          <label class="btn ghost file-btn">
+            <input type="file" id="import-file" accept=".conf,.config,.ovpn,.txt,.ini,*/*" />
+            <span>Pilih Berkas…</span>
+          </label>
+          <span class="hint" id="import-file-name">Belum ada berkas dipilih.</span>
+        </div>
+        <div class="field">
+          <label for="import-content">Isi Konfigurasi</label>
+          <textarea id="import-content" rows="8" spellcheck="false" placeholder="host = vpn.example.com&#10;port = 10443&#10;username = budi&#10;trusted-cert = ..."></textarea>
+        </div>
+        <div class="field">
+          <label for="import-hint">Nama berkas / petunjuk format (opsional)</label>
+          <input id="import-hint" type="text" spellcheck="false" placeholder="mis. vpn.conf" autocomplete="off" />
+        </div>
+        <div class="import-actions">
+          <button type="button" class="btn" id="btn-import-preview">Pratinjau</button>
+        </div>
+        <div id="import-preview" class="import-preview hidden"></div>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" data-close-modal="modal-import">Tutup</button>
+        <button type="button" class="btn primary" id="btn-import-save" disabled>Simpan Profil</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ MODAL: KONFIRMASI ============================ -->
+  <div class="modal-backdrop hidden" id="modal-confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
+    <div class="modal modal-sm">
+      <div class="modal-head">
+        <h3 id="confirm-title">Konfirmasi</h3>
+      </div>
+      <div class="modal-body">
+        <p id="confirm-message"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" id="confirm-cancel">Batal</button>
+        <button type="button" class="btn danger" id="confirm-ok">Hapus</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toast-container" class="toast-container" aria-live="polite"></div>
+
+  <script src="app.js"></script>
+</body>
+</html>

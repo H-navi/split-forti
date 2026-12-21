@@ -12,18 +12,32 @@ name = "splitforti_lib"
 path = "src/lib.rs"
 crate-type = ["rlib"]
 
+# main.rs hanya memanggil splitforti_lib::run() tanpa unit test.
+# `test = false` mencegah cargo test menjalankan harness bin yang ber-manifest
+# requireAdministrator (gagal dengan os error 740 di shell non-elevated).
+[[bin]]
+name = "splitforti"
+path = "src/main.rs"
+test = false
+
 [dependencies]
 base64 = "0.22"
 keyring = { version = "3.6.3", features = ["windows-native"] }
 regex = "1"
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
+tauri = { version = "2.13.1", features = ["tray-icon"] }
+tauri-plugin-single-instance = "2.5.5"
 tokio = { version = "1", features = ["rt", "rt-multi-thread", "macros", "process", "io-util", "sync", "time"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
 
 [target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.101", features = ["Win32_Foundation", "Win32_UI_Shell"] }
+
+[build-dependencies]
+embed-resource = "3"
+tauri-build = { version = "2.8.1", features = [] }
 
 [dev-dependencies]
 tempfile = "3"

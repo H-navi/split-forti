@@ -273,6 +273,21 @@ impl VpnEngine {
     pub fn phase(&self) -> ConnectionPhase {
         self.lock().status.phase
     }
+
+    /// Tambahkan peringatan ke status saat ini (mis. peringatan startup) dan
+    /// kirim status baru ke observer.
+    pub fn add_warning(&self, warning: impl Into<String>) -> VpnStatus {
+        let warning = warning.into();
+        let status = {
+            let mut st = self.lock();
+            if !st.status.warnings.contains(&warning) {
+                st.status.warnings.push(warning);
+            }
+            st.status.clone()
+        };
+        self.shared.observer.on_status(&status);
+        status
+    }
 }
 
 fn lock_state(shared: &Shared) -> MutexGuard<'_, EngineState> {
