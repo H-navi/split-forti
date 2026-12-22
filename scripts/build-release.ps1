@@ -93,6 +93,10 @@ if (-not (Test-Path -LiteralPath $installer)) {
 $portableSig = "$portableExe.sig"
 $installerSig = "$installer.sig"
 
+# Hapus TAURI_SIGNING_PRIVATE_KEY yang berisi path dari langkah build di atas;
+# jika tidak, cargo tauri signer sign menolaknya karena bentrok dengan -f.
+Remove-Item Env:TAURI_SIGNING_PRIVATE_KEY -ErrorAction SilentlyContinue
+
 $env:TAURI_SIGNING_PRIVATE_KEY_PASSWORD = $KeyPassword
 $signBase = @('tauri', 'signer', 'sign', '-f', $KeyPath, '--app-version', $Version)
 if ($KeyPassword) {
