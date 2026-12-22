@@ -48,6 +48,13 @@
   const CONNECT_PREFLIGHT_TEXT =
     'Langkah 1/6 - Menyiapkan koneksi: memvalidasi profil, allowlist, kredensial, dan berkas rute...';
 
+  const UPDATE_PHASE_LABEL = {
+    downloading: 'Mengunduh pembaruan...',
+    verifying: 'Memverifikasi tanda tangan...',
+    installing: 'Menyiapkan pemasangan...',
+    restarting: 'Menjalankan ulang aplikasi...',
+  };
+
   const PROTOCOL_LABEL = {
     fortinet: 'Fortinet',
     anyconnect: 'AnyConnect',
@@ -96,6 +103,14 @@
     lastShownError: null,
     lastWarningsKey: null,
     elevationPromptShown: false,
+    update: {
+      checking: false,
+      installing: false,
+      restartScheduled: false,
+      info: null,
+      error: null,
+      progress: null,
+    },
   };
 
   let pendingStatus = null;
@@ -592,6 +607,352 @@
     }
   }
 
+  /* --------------------------------------------------------------- pembaruan */
+
+  function updateBusy() {
+    return state.update.checking || state.update.installing || state.update.restartScheduled;
+  }
+
+  function updateModeLabel(mode) {
+    if (mode === 'installer') return 'installer (NSIS)';
+    if (mode === 'portable') return 'portabel (satu berkas)';
+    return mode ? String(mode) : '-';
+  }
+
+  function formatBytes(bytes) {
+    const value = Number(bytes);
+    if (!Number.isFinite(value) || value < 0) return '0 B';
+    if (value < 1024) return Math.round(value) + ' B';
+    if (value < 1024 * 1024) return (value / 1024).toFixed(1) + ' KB';
+    return (value / (1024 * 1024)).toFixed(2) + ' MB';
+  }
+
+  function formatUpdateDate(value) {
+    if (!value) return '';
+    const date = new Date(value);
+    if (Number.isNaN(date.getTime())) return String(value);
+    try {
+      return new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeStyle: 'short' }).format(date);
+    } catch (_e) {
+      return date.toLocaleString();
+    }
+  }
+
+  function renderUpdateSidebar() {
+    const button = $('btn-check-update');
+    const note = $('update-note');
+    if (!button) return;
+    const u = state.update;
+    let label = 'Periksa Pembaruan';
+    let noteText = '';
+    let noteKind = '';
+    let disabled = false;
+
+    if (!tauri) {
+      label = 'Pembaruan tidak tersedia';
+      noteText = 'Jalankan SplitForti untuk memeriksa pembaruan.';
+      noteKind = 'error';
+      disabled = true;
+    } else if (u.restartScheduled) {
+      label = 'Menjalankan ulang...';
+      noteText = 'Pembaruan siap dipasang.';
+      noteKind = 'accent';
+      disabled = true;
+    } else if (u.installing) {
+      label = 'Memasang pembaruan...';
+      const phase = u.progress && u.progress.phase ? u.progress.phase : '';
+      noteText = UPDATE_PHASE_LABEL[phase] || 'Menyiapkan pembaruan...';
+      noteKind = 'accent';
+      disabled = true;
+    } else if (u.checking) {
+      label = 'Memeriksa...';
+      noteText = 'Menghubungi GitHub.';
+      disabled = true;
+    } else if (u.info && u.info.has_update) {
+      label = 'Pembaruan v' + u.info.latest_version + ' tersedia';
+      noteText = 'Klik untuk melihat detail dan memasang.';
+      noteKind = 'accent';
+    } else if (u.info && !u.info.has_update) {
+      noteText = 'SplitForti sudah versi terbaru.';
+    } else if (u.error) {
+      noteText = 'Pembaruan belum dapat diperiksa. Klik untuk coba lagi.';
+      noteKind = 'error';
+    }
+
+    button.textContent = label;
+    button.disabled = disabled;
+    button.classList.toggle('has-update', Boolean(u.info && u.info.has_update && !updateBusy()));
+    if (note) {
+      note.textContent = noteText;
+      note.className = 'update-note' + (noteKind ? ' ' + noteKind : '') + (noteText ? '' : ' hidden');
+    }
+  }
+
+  function renderUpdateInstallControls() {
+    const u = state.update;
+    const info = u.info;
+    const phase = state.status ? state.status.phase : 'disconnected';
+    const warning = $('update-vpn-warning');
+    const installBtn = $('btn-install-update');
+    if (!warning || !installBtn) return;
+
+    const showWarning = Boolean(
+      info && info.has_update && !u.installing && !u.restartScheduled && phase !== 'disconnected',
+    );
+    warning.classList.toggle('hidden', !showWarning);
+    warning.textContent = showWarning ? 'Putuskan VPN terlebih dahulu sebelum memasang pembaruan.' : '';
+
+    if (!info || !info.has_update || u.checking) {
+      installBtn.classList.add('hidden');
+      return;
+    }
+    installBtn.classList.remove('hidden');
+    installBtn.disabled = updateBusy() || phase !== 'disconnected';
+    installBtn.textContent = u.restartScheduled
+      ? 'Menjalankan ulang...'
+      : u.installing
+        ? 'Memproses pembaruan...'
+        : 'Unduh & Pasang Pembaruan';
+  }
+
+  function renderUpdateModal() {
+    const u = state.update;
+    const info = u.info;
+
+    const summary = $('update-summary');
+    if (summary) {
+      const currentVersion =
+        info && info.current_version ? info.current_version : state.appInfo ? state.appInfo.version : '';
+      const mode = info && info.mode ? info.mode : '';
+      summary.replaceChildren(
+        el('div', { class: 'update-summary-item' }, [
+          el('span', { text: 'Versi terpasang' }),
+          el('strong', { text: currentVersion ? 'v' + currentVersion : 'Memuat...' }),
+        ]),
+        el('div', { class: 'update-summary-item' }, [
+          el('span', { text: 'Mode pembaruan' }),
+          el('strong', { text: mode ? updateModeLabel(mode) : '-' }),
+        ]),
+      );
+    }
+
+    const checking = $('update-checking');
+    if (checking) checking.classList.toggle('hidden', !u.checking);
+
+    const errorEl = $('update-error');
+    if (errorEl) {
+      errorEl.textContent = u.error || '';
+      errorEl.classList.toggle('hidden', !u.error);
+    }
+
+    const latestEl = $('update-latest');
+    const showLatest = Boolean(info && !info.has_update && !u.checking && !u.error);
+    if (latestEl) {
+      latestEl.textContent = showLatest
+        ? 'SplitForti v' + (info.current_version || '') + ' adalah versi terbaru yang tersedia.'
+        : '';
+      latestEl.classList.toggle('hidden', !showLatest);
+    }
+
+    const available = $('update-available');
+    const showAvailable = Boolean(info && info.has_update && !u.checking);
+    if (available) available.classList.toggle('hidden', !showAvailable);
+    if (showAvailable) {
+      const versionEl = $('update-version');
+      if (versionEl) versionEl.textContent = 'Versi baru: v' + info.latest_version;
+      const badgeEl = $('update-mode-badge');
+      if (badgeEl) badgeEl.textContent = updateModeLabel(info.mode);
+      const dateEl = $('update-date');
+      if (dateEl) {
+        const dateText = formatUpdateDate(info.date);
+        dateEl.textContent = dateText ? 'Dirilis ' + dateText : '';
+        dateEl.classList.toggle('hidden', !dateText);
+      }
+      const notesEl = $('update-notes');
+      if (notesEl) {
+        notesEl.textContent = info.notes ? 'Catatan rilis:\n' + info.notes : 'Tidak ada catatan rilis.';
+      }
+    }
+
+    const progressWrap = $('update-progress');
+    const showProgress = Boolean((u.installing || u.restartScheduled) && u.progress);
+    if (progressWrap) progressWrap.classList.toggle('hidden', !showProgress);
+    if (showProgress) {
+      const p = u.progress || {};
+      const phase = String(p.phase || 'downloading');
+      const label = UPDATE_PHASE_LABEL[phase] || 'Memproses pembaruan...';
+      const downloaded = Number(p.downloaded_bytes) || 0;
+      const total = typeof p.total_bytes === 'number' ? p.total_bytes : null;
+      let percent = null;
+      if (typeof p.percent === 'number' && Number.isFinite(p.percent)) {
+        percent = Math.max(0, Math.min(100, p.percent));
+      } else if (phase !== 'downloading') {
+        percent = 100;
+      }
+      const indeterminate = percent === null;
+      $('update-progress-label').textContent = label;
+      $('update-progress-percent').textContent = percent === null ? '' : Math.round(percent) + '%';
+      $('update-progress-fill').style.width = (percent === null ? 12 : percent) + '%';
+      let detail = '';
+      if (phase === 'downloading') {
+        if (total && total > 0) detail = formatBytes(downloaded) + ' / ' + formatBytes(total);
+        else if (downloaded > 0) detail = formatBytes(downloaded) + ' diunduh';
+      } else if (downloaded > 0) {
+        detail = formatBytes(downloaded);
+      }
+      $('update-progress-detail').textContent = detail;
+      progressWrap.classList.toggle('is-indeterminate', indeterminate);
+    }
+
+    const modeHint = $('update-mode-hint');
+    if (modeHint) {
+      const mode = info && info.mode;
+      let hint = 'Pembaruan diperiksa dari manifest latest.json bertanda tangan pada rilis GitHub.';
+      if (mode === 'installer') {
+        hint =
+          'Mode installer (NSIS): installer resmi diunduh, tanda tangannya diverifikasi, lalu pemasangan menggantikan versi lama dan SplitForti dijalankan ulang.';
+      } else if (mode === 'portable') {
+        hint =
+          'Mode portabel: executable baru ditulis di folder SplitForti dan diverifikasi tanda tangannya, lalu menggantikan executable lama saat aplikasi ditutup untuk dijalankan ulang. Folder executable harus dapat ditulis.';
+      }
+      modeHint.textContent = hint;
+    }
+
+    renderUpdateInstallControls();
+
+    const lockClose = u.installing || u.restartScheduled;
+    ['update-close', 'update-close-x'].forEach((id) => {
+      const btn = $(id);
+      if (btn) btn.disabled = lockClose;
+    });
+    const recheck = $('update-recheck');
+    if (recheck) {
+      recheck.disabled = updateBusy();
+      recheck.textContent = u.checking ? 'Memeriksa...' : 'Periksa Ulang';
+    }
+  }
+
+  function renderUpdateUI() {
+    renderUpdateSidebar();
+    renderUpdateModal();
+  }
+
+  function closeUpdateModal() {
+    if (state.update.installing || state.update.restartScheduled) return;
+    hideModal('modal-update');
+  }
+
+  async function checkForUpdate(options) {
+    const opts = options || {};
+    const u = state.update;
+    if (updateBusy()) return;
+    u.checking = true;
+    u.error = null;
+    renderUpdateUI();
+    try {
+      const info = await invoke('check_update');
+      u.info = info || null;
+      u.error = null;
+      if (!opts.silent) {
+        if (info && info.has_update) {
+          toast('info', 'Pembaruan SplitForti v' + info.latest_version + ' tersedia.');
+        } else {
+          toast('success', 'SplitForti sudah memakai versi terbaru.');
+        }
+      }
+    } catch (err) {
+      u.error = errMessage(err);
+      if (!opts.silent) toast('error', 'Gagal memeriksa pembaruan: ' + u.error);
+    } finally {
+      u.checking = false;
+      renderUpdateUI();
+    }
+  }
+
+  function handleCheckUpdateClick() {
+    if (!tauri) {
+      toast('error', 'Jembatan Tauri tidak tersedia. Jalankan aplikasi melalui SplitForti.');
+      return;
+    }
+    openModal('modal-update', $('update-recheck'));
+    const u = state.update;
+    if (!u.info && !updateBusy()) checkForUpdate({ silent: false });
+  }
+
+  async function handleInstallUpdate() {
+    const u = state.update;
+    if (updateBusy() || !u.info || !u.info.has_update) return;
+    const phase = state.status ? state.status.phase : 'disconnected';
+    if (phase !== 'disconnected') {
+      u.error = 'Putuskan VPN terlebih dahulu sebelum memasang pembaruan.';
+      renderUpdateUI();
+      return;
+    }
+    u.error = null;
+    u.installing = true;
+    u.restartScheduled = false;
+    u.progress = { phase: 'downloading', downloaded_bytes: 0, total_bytes: null, percent: null };
+    renderUpdateUI();
+    try {
+      const outcome = await invoke('install_update');
+      if (outcome === 'portable_scheduled' || outcome === 'installer_started') {
+        const portable = outcome === 'portable_scheduled';
+        u.installing = false;
+        u.restartScheduled = true;
+        const last = u.progress || {};
+        u.progress = {
+          phase: 'restarting',
+          downloaded_bytes: Number(last.downloaded_bytes) || 0,
+          total_bytes: typeof last.total_bytes === 'number' ? last.total_bytes : null,
+          percent: 100,
+        };
+        renderUpdateUI();
+        toast(
+          'info',
+          portable
+            ? 'SplitForti akan ditutup sebentar lalu dibuka ulang dengan versi baru.'
+            : 'Installer pembaruan dijalankan. SplitForti akan ditutup lalu dijalankan ulang.',
+        );
+        window.setTimeout(async () => {
+          try {
+            await invoke('exit_app');
+          } catch (err) {
+            state.update.restartScheduled = false;
+            state.update.error =
+              'Pembaruan sudah disiapkan, tetapi aplikasi gagal ditutup otomatis: ' +
+              errMessage(err) +
+              '. Tutup SplitForti secara manual untuk menyelesaikan pemasangan.';
+            renderUpdateUI();
+          }
+        }, portable ? 800 : 0);
+      } else {
+        u.installing = false;
+        u.progress = null;
+        u.error = 'Hasil pemasangan pembaruan tidak dikenal: ' + String(outcome);
+        renderUpdateUI();
+      }
+    } catch (err) {
+      u.installing = false;
+      u.progress = null;
+      u.error = errMessage(err);
+      renderUpdateUI();
+      toast('error', 'Gagal memasang pembaruan: ' + u.error);
+    }
+  }
+
+  function onUpdateProgressEvent(payload) {
+    const u = state.update;
+    if (!payload || typeof payload !== 'object') return;
+    if (!u.installing && !u.restartScheduled) return;
+    u.progress = {
+      phase: String(payload.phase || ''),
+      downloaded_bytes: Number(payload.downloaded_bytes) || 0,
+      total_bytes: typeof payload.total_bytes === 'number' ? payload.total_bytes : null,
+      percent: typeof payload.percent === 'number' ? payload.percent : null,
+    };
+    renderUpdateUI();
+  }
+
   async function syncFromBackend() {
     try {
       const [status, info] = await Promise.all([invoke('get_status'), invoke('get_app_info')]);
@@ -916,6 +1277,7 @@
     renderProfiles();
     renderStatus();
     syncPromptModal();
+    if (isModalOpen('modal-update')) renderUpdateInstallControls();
 
     if (status.last_error) {
       if (status.last_error !== state.lastShownError) {
@@ -1950,6 +2312,13 @@
     $('confirm-ok').addEventListener('click', handleConfirmOk);
     $('confirm-cancel').addEventListener('click', closeConfirm);
 
+    // Pembaruan aplikasi
+    $('btn-check-update').addEventListener('click', handleCheckUpdateClick);
+    $('update-close').addEventListener('click', closeUpdateModal);
+    $('update-close-x').addEventListener('click', closeUpdateModal);
+    $('update-recheck').addEventListener('click', () => checkForUpdate({ silent: false }));
+    $('btn-install-update').addEventListener('click', handleInstallUpdate);
+
     // Modal elevasi Administrator saat aplikasi dibuka
     $('btn-elevation-run').addEventListener('click', handleElevationRun);
     $('btn-elevation-later').addEventListener('click', handleElevationLater);
@@ -1961,11 +2330,12 @@
     });
 
     // Klik backdrop menutup modal non-prompt
-    ['modal-connect', 'modal-import', 'modal-confirm'].forEach((id) => {
+    ['modal-connect', 'modal-import', 'modal-confirm', 'modal-update'].forEach((id) => {
       const backdrop = $(id);
       backdrop.addEventListener('mousedown', (event) => {
         if (event.target !== backdrop) return;
         if (id === 'modal-confirm') closeConfirm();
+        else if (id === 'modal-update') closeUpdateModal();
         else hideModal(id);
       });
     });
@@ -1993,6 +2363,8 @@
         closeConfirm();
       } else if (isModalOpen('modal-connect') && !state.connectBusy) {
         hideModal('modal-connect');
+      } else if (isModalOpen('modal-update')) {
+        closeUpdateModal();
       } else if (isModalOpen('modal-import')) {
         hideModal('modal-import');
       } else if (!promptOpen) {
@@ -2026,6 +2398,7 @@
 
   function renderAll() {
     renderAppInfo();
+    renderUpdateUI();
     renderProfileSelect();
     renderProfiles();
     renderStatus();
@@ -2048,6 +2421,7 @@
     try {
       await tauri.event.listen('vpn-status', (event) => onStatusEvent(event.payload));
       await tauri.event.listen('vpn-log', (event) => onLogEvent(event.payload));
+      await tauri.event.listen('update-progress', (event) => onUpdateProgressEvent(event.payload));
     } catch (err) {
       toast('error', 'Gagal mendaftarkan listener event: ' + errMessage(err));
     }
@@ -2093,6 +2467,7 @@
       toast('error', 'Gagal memuat data awal: ' + errMessage(err));
     }
     maybeShowElevationPrompt();
+    if (tauri) checkForUpdate({ silent: true });
   }
 
   if (document.readyState === 'loading') {

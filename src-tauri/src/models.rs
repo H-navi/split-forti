@@ -309,6 +309,32 @@ pub struct AppInfo {
     pub credential_backend: String,
 }
 
+/// Hasil pemeriksaan pembaruan aplikasi.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct UpdateInfo {
+    pub current_version: String,
+    /// Versi terbaru yang diumumkan `latest.json` (bila ada pembaruan).
+    pub latest_version: Option<String>,
+    pub has_update: bool,
+    /// Tanggal rilis RFC 3339 bila tersedia.
+    pub date: Option<String>,
+    /// Catatan rilis dari `latest.json`.
+    pub notes: Option<String>,
+    /// `installer` (NSIS) atau `portable` (satu executable).
+    pub mode: String,
+}
+
+/// Progres unduh dan pemasangan pembaruan yang dikirim lewat event
+/// `update-progress`.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct UpdateProgress {
+    /// `downloading`, `verifying`, `installing`, atau `restarting`.
+    pub phase: String,
+    pub downloaded_bytes: u64,
+    pub total_bytes: Option<u64>,
+    pub percent: Option<f64>,
+}
+
 /// Data awal yang dikirim saat UI dimuat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bootstrap {

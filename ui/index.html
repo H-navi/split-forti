@@ -63,6 +63,10 @@
           <span id="sidebar-phase-text">Terputus</span>
         </div>
         <div class="app-meta" id="app-meta"></div>
+        <div class="update-panel" id="update-panel">
+          <button type="button" class="btn ghost small update-check" id="btn-check-update">Periksa Pembaruan</button>
+          <div class="update-note hidden" id="update-note" role="status"></div>
+        </div>
       </div>
     </aside>
 
@@ -436,6 +440,47 @@
       <div class="modal-foot">
         <button type="button" class="btn ghost" id="confirm-cancel">Batal</button>
         <button type="button" class="btn danger" id="confirm-ok">Hapus</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ============================ MODAL: PEMBARUAN ============================ -->
+  <div class="modal-backdrop hidden" id="modal-update" role="dialog" aria-modal="true" aria-labelledby="update-title">
+    <div class="modal">
+      <div class="modal-head">
+        <h3 id="update-title">Pembaruan SplitForti</h3>
+        <button type="button" class="icon-btn" id="update-close-x" aria-label="Tutup">&times;</button>
+      </div>
+      <div class="modal-body">
+        <div class="update-summary" id="update-summary"></div>
+        <div class="alert info hidden" id="update-checking" role="status">Memeriksa pembaruan terbaru di GitHub.</div>
+        <div class="alert error hidden" id="update-error" role="alert"></div>
+        <div class="alert success hidden" id="update-latest"></div>
+        <div class="update-available hidden" id="update-available">
+          <div class="update-version-row">
+            <strong class="update-version" id="update-version"></strong>
+            <span class="badge accent" id="update-mode-badge"></span>
+          </div>
+          <div class="update-date" id="update-date"></div>
+          <div class="update-notes" id="update-notes"></div>
+        </div>
+        <div class="alert warning hidden" id="update-vpn-warning"></div>
+        <div class="update-progress hidden" id="update-progress" role="status" aria-live="polite">
+          <div class="update-progress-head">
+            <span id="update-progress-label"></span>
+            <span id="update-progress-percent"></span>
+          </div>
+          <div class="update-progress-track">
+            <div class="update-progress-fill" id="update-progress-fill"></div>
+          </div>
+          <div class="update-progress-detail" id="update-progress-detail"></div>
+        </div>
+        <p class="hint" id="update-mode-hint"></p>
+      </div>
+      <div class="modal-foot">
+        <button type="button" class="btn ghost" id="update-close">Tutup</button>
+        <button type="button" class="btn ghost" id="update-recheck">Periksa Ulang</button>
+        <button type="button" class="btn primary hidden" id="btn-install-update">Unduh &amp; Pasang Pembaruan</button>
       </div>
     </div>
   </div>

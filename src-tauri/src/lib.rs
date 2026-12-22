@@ -16,6 +16,7 @@ pub mod network;
 pub mod paths;
 pub mod runtime_info;
 pub mod store;
+pub mod update;
 
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -32,7 +33,7 @@ use crate::credentials::{CredentialStore, KeyringCredentialStore};
 use crate::engine::StatusObserver;
 use crate::models::{
     AllowlistPreview, AppInfo, Bootstrap, ImportAllResult, ImportCommitResult, ImportPreview,
-    LogEntry, ProfileListItem, VpnProfile, VpnStatus,
+    LogEntry, ProfileListItem, UpdateInfo, VpnProfile, VpnStatus,
 };
 use crate::network::{is_elevated, NetworkConfigurator, WindowsNrpt};
 use crate::paths::{ensure_embedded_resources, resolve_resources_dir, AppPaths};
@@ -421,6 +422,26 @@ async fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
     Ok(())
 }
 
+/// Periksa pembaruan aplikasi lewat manifest `latest.json` bertanda tangan.
+#[tauri::command]
+async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
+    update::check_for_update(&app).await
+}
+
+/// Unduh, verifikasi, dan pasang pembaruan.
+///
+/// Mode installer menjalankan installer NSIS lalu proses berhenti (plugin
+/// memulai ulang aplikasi). Mode portabel menyiapkan pembantu pengganti
+/// executable; UI memanggil `exit_app` agar berkas dapat diganti.
+#[tauri::command]
+async fn install_update(
+    app: AppHandle,
+    state: State<'_, TauriApp>,
+) -> Result<update::InstallOutcome, String> {
+    let inner = state.inner.clone();
+    update::install_update(&app, &inner).await
+}
+
 /// Keluar dari aplikasi dengan pembersihan sesi singkat (dipakai dialog awal).
 #[tauri::command]
 fn exit_app(app: AppHandle) {
@@ -433,6 +454,7 @@ pub fn run() {
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
+        .plugin(tauri_plugin_updater::Builder::new().build())
         .setup(|app| {
             setup_app(app)?;
             Ok(())
@@ -469,6 +491,8 @@ pub fn run() {
             clear_logs,
             get_app_info,
             relaunch_as_admin,
+            check_update,
+            install_update,
             exit_app,
         ])
         .run(tauri::generate_context!())

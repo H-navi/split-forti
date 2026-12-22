@@ -15,6 +15,7 @@ Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build 
 - **Sidecar OpenConnect terbundel di dalam executable** (OpenConnect 9.21 + DLL + `wintun.dll` + `vpnc-script-win.js` + `splitforti-script.js`), tanpa FortiClient dan tanpa WSL. Saat pertama dijalankan, arsip resource bawaan diekstrak otomatis ke `%LOCALAPPDATA%\SplitForti\resources\<versi>` sehingga distribusi portabel cukup satu berkas `splitforti.exe`.
 - **System tray**, modal OTP, menu **Allowlist** global dengan pratinjau, konsol log, dan status koneksi real-time.
 - **Keterangan langkah koneksi**: saat menghubungkan, modal menampilkan progres preflight (langkah 1/6) dan dasbor menampilkan panel enam langkah nyata (Menyiapkan koneksi, Menjalankan OpenConnect, Autentikasi & verifikasi, Membentuk terowongan, Menerapkan rute & DNS, Sesi siap) beserta detail tahap dari backend. Setelah koneksi dibatalkan/diputus, profil lain dapat langsung dihubungkan tanpa restart dan tombol modal kembali siap.
+- **Pembaruan otomatis bertanda tangan** lewat manifest `latest.json` resmi Tauri updater di rilis GitHub, dengan dukungan dua mode distribusi: **installer NSIS** (`SplitForti_<versi>_x64-setup.exe`) dan **portabel satu berkas** (`splitforti.exe`). Periksa versi dari tombol **Periksa Pembaruan** di sidebar, lihat catatan rilis, unduh dengan bilah progres, lalu pasang dan jalankan ulang. Tanda tangan minisign dan versi yang ditandatangani diverifikasi sebelum berkas dipasang; pemasangan ditolak saat VPN terhubung.
 - **UAC**: executable dibuka dengan manifest `asInvoker`; saat aplikasi dibuka muncul dialog konfirmasi **Jalankan sebagai Administrator?**. Bila dipilih, aplikasi dijalankan ulang lewat UAC (`runas`) agar dapat membuat adapter Wintun, rute, dan aturan NRPT. Anda juga dapat lanjut tanpa Administrator untuk mengelola profil/allowlist.
 
 ## Mulai cepat
@@ -66,6 +67,57 @@ Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/` (
 4. Klik **Hubungkan**. Tombol menampilkan **Menyiapkan…** dengan progres langkah 1/6, lalu dasbor menampilkan panel langkah nyata selama **Menghubungkan** hingga **Sesi siap**. Jika server meminta OTP, masukkan kode pada dialog yang muncul.
 5. Klik **Putuskan** untuk menghentikan VPN dan membersihkan aturan NRPT. Anda dapat langsung menghubungkan profil lain setelah status kembali **Terputus**.
 
+## Pembaruan aplikasi dan rilis
+
+SplitForti memeriksa pembaruan dari manifest statis Tauri updater:
+
+```text
+https://github.com/H-navi/split-forti/releases/latest/download/latest.json
+```
+
+Manifest memuat dua target:
+
+| Target | Berkas | Dipakai oleh |
+| --- | --- | --- |
+| `windows-x86_64` | `SplitForti_<versi>_x64-setup.exe` | Aplikasi yang dipasang lewat installer NSIS (terdeteksi dari adanya `uninstall.exe` di folder aplikasi). Plugin menjalankan installer pasif `/passive /UPDATE` lalu NSIS menjalankan ulang aplikasi. |
+| `windows-x86_64-portable` | `splitforti.exe` | Aplikasi portabel satu berkas. Executable baru ditulis ke `.SplitForti-<versi>-update.exe` di folder yang sama, lalu pembantu PowerShell menunggu proses lama berhenti, mengganti `splitforti.exe`, dan menjalankan ulang aplikasi. Folder executable harus dapat ditulis. |
+
+Setiap artefak ditandatangani minisign dengan kunci privat updater proyek. Kunci publiknya tertanam di `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`); kunci privat **tidak boleh** di-commit dan tersimpan lokal di `%USERPROFILE%\.tauri\splitforti.key`. Konfigurasi memakai `requireSignedVersion: true` sehingga komentar tepercaya berisi `version:<versi>` harus cocok dengan `version` di `latest.json`; manifest palsu tidak dapat memasangkan versi lebih tinggi dengan artefak lama.
+
+### Membuat aset rilis
+
+Naikkan versi yang sama di `src-tauri/Cargo.toml` dan `src-tauri/tauri.conf.json` (mis. `0.2.0`), commit, lalu jalankan skrip rilis:
+
+```powershell
+# kunci ada di %USERPROFILE%\.tauri\splitforti.key dan berpassword kosong
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Notes "Perbaikan koneksi dan fitur baru."
+```
+
+Skrip membangun installer NSIS (dengan `.sig` otomatis dari `createUpdaterArtifacts: true`) dan executable portabel, menandatangani ulang keduanya dengan `--app-version`, lalu menulis manifest ke `src-tauri/target/release/release-assets/`:
+
+```text
+latest.json
+splitforti.exe + splitforti.exe.sig
+SplitForti_<versi>_x64-setup.exe + SplitForti_<versi>_x64-setup.exe.sig
+```
+
+Bila kunci privat berpassword atau berada di lokasi lain, gunakan `-KeyPath` dan `-KeyPassword` (atau env `TAURI_SIGNING_PRIVATE_KEY_PATH`/`TAURI_SIGNING_PRIVATE_KEY` dan `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Untuk kunci baru:
+
+```powershell
+cargo tauri signer generate -w "$env:USERPROFILE\.tauri\splitforti.key" --ci -p ""
+# salin isi .key.pub ke plugins.updater.pubkey di src-tauri/tauri.conf.json
+```
+
+Buat rilis GitHub dengan tag `v<versi>` (bukan prarilis/draf) dan unggah **semua** berkas di `release-assets/`:
+
+```powershell
+gh release create v0.2.0 src-tauri\target\release\release-assets\* --title "SplitForti v0.2.0" --notes-file catatan-rilis.md
+```
+
+Pastikan `latest.json` ikut terunggah karena endpoint `releases/latest/download/latest.json` hanya ditemukan pada rilis terbaru yang bukan prarilis. Bila kunci privat hilang, aplikasi yang sudah terpasang tidak dapat menerima pembaruan bertanda tangan dari kunci baru sampai pengguna memasang ulang versi yang memuat `pubkey` baru.
+
+Catatan: build pengembangan (`cargo run`/debug) boleh memeriksa pembaruan, tetapi menolak pemasangan. Pemasangan juga menolak bila VPN tidak dalam keadaan **Terputus**.
+
 ## Format yang didukung saat impor
 
 | Sumber | Contoh kunci/opsi | Catatan konversi |
@@ -83,13 +135,9 @@ Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `
 ```text
 .
 ├── README.md                     # ikhtisar dan mulai cepat
-├── docs/                         # dokumen proyek (tidak dilacak Git)
-│   ├── ANALISIS-KEBUTUHAN.md     # analisis kebutuhan dan keputusan desain
-│   ├── ARSITEKTUR.md             # arsitektur, kontrak data, alur, keamanan
-│   ├── RENCANA-IMPLEMENTASI.md   # rencana bertahap dan status
-│   ├── PANDUAN-PENGGUNA.md       # panduan pemakaian dan troubleshooting
-│   └── THIRD-PARTY-NOTICES.md    # lisensi komponen pihak ketiga
-└── src-tauri/
+└── scripts/
+│   └── build-release.ps1         # build installer + portabel, tanda tangan, latest.json
+├── src-tauri/
     ├── Cargo.toml
     ├── build.rs
     ├── app.manifest              # asInvoker; elevasi lewat konfirmasi saat dibuka
@@ -99,12 +147,10 @@ Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `
     ├── resources/
     │   ├── openconnect/          # openconnect.exe, DLL, wintun.dll, vpnc-script-win.js
     │   └── scripts/              # splitforti-script.js (wrapper split tunnel)
-    ├── src/                      # backend Rust
+    ├── src/                      # backend Rust (termasuk update.rs)
     └── tests/fixtures/           # fixture pengujian skrip
 └── ui/                           # frontend statis (HTML/CSS/JS)
 ```
-
-Folder `/docs/` (berisi dokumen proyek dan berkas referensi) serta `/paket-openconnect-split/` tidak dilacak Git (lihat `.gitignore`).
 
 ## Keamanan dan batasan
 
@@ -113,3 +159,4 @@ Folder `/docs/` (berisi dokumen proyek dan berkas referensi) serta `/paket-openc
 - Server certificate pin sangat disarankan. Tanpa pin, `openconnect` memakai validasi CA sistem.
 - Domain internal membutuhkan DNS internal yang dikirim server VPN. Jika server tidak mengirim DNS dan tidak ada IP/CIDR, koneksi dianggap gagal (tidak pernah jatuh diam-diam ke full tunnel).
 - `openconnect.exe` dihentikan dengan terminate saat **Putuskan**; OS menghancurkan adapter Wintun beserta rutenya. Aturan NRPT dan rute host gateway dibersihkan oleh aplikasi. Sisa aturan akibat crash dibersihkan saat aplikasi dimulai kembali.
+- Pembaruan hanya dipasang setelah tanda tangan minisign dan versi bertanda tangan diverifikasi terhadap kunci publik bawaan aplikasi; manifest diunduh lewat HTTPS. Mode portabel menulis executable sementara di folder aplikasi (bukan folder temp pengguna) dan menjalankan pembantu PowerShell lewat `-EncodedCommand`, sehingga tidak memakai skrip temp yang dapat diubah. Mode portabel membutuhkan folder executable yang dapat ditulis; bila tidak, gunakan installer NSIS.
