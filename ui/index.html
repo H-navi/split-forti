@@ -1,5 +1,5 @@
 <!DOCTYPE html>
-<html lang="id">
+<html lang="en">
 <head>
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
@@ -31,40 +31,47 @@
         </div>
         <div class="brand-text">
           <h1>SplitForti</h1>
-          <p>Split-tunnel VPN</p>
+          <p data-i18n="app.subtitle">Split-tunnel VPN</p>
         </div>
       </div>
 
-      <nav class="nav" aria-label="Navigasi utama">
+      <nav class="nav" data-i18n-aria-label="nav.aria" aria-label="Main navigation">
         <button type="button" class="nav-btn is-active" data-tab="dashboard">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M4 13h7V4H4v9Zm0 7h7v-5H4v5Zm9 0h7v-9h-7v9Zm0-16v5h7V4h-7Z" fill="currentColor"/></svg>
-          <span>Dasbor</span>
+          <span data-i18n="nav.dashboard">Dashboard</span>
         </button>
         <button type="button" class="nav-btn" data-tab="profiles">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 12a4 4 0 1 0 0-8 4 4 0 0 0 0 8Zm-7 8a7 7 0 0 1 14 0H5Z" fill="currentColor"/></svg>
-          <span>Profil</span>
+          <span data-i18n="nav.profiles">Profiles</span>
           <span class="nav-count" id="nav-profile-count">0</span>
         </button>
         <button type="button" class="nav-btn" data-tab="allowlist">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M12 2 4 5v6c0 5 3.4 9.4 8 11 4.6-1.6 8-6 8-11V5l-8-3Zm-1 14-4-4 1.4-1.4L11 13.2l4.6-4.6L17 10l-6 6Z" fill="currentColor"/></svg>
-          <span>Allowlist</span>
+          <span data-i18n="nav.allowlist">Allowlist</span>
           <span class="nav-count" id="nav-allowlist-count">0</span>
         </button>
         <button type="button" class="nav-btn" data-tab="logs">
           <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M5 4h14a1 1 0 0 1 1 1v14a1 1 0 0 1-1 1H5a1 1 0 0 1-1-1V5a1 1 0 0 1 1-1Zm3 4v2h8V8H8Zm0 4v2h8v-2H8Zm0 4v2h5v-2H8Z" fill="currentColor"/></svg>
-          <span>Log</span>
+          <span data-i18n="nav.logs">Logs</span>
           <span class="nav-dot" id="nav-log-dot" aria-hidden="true"></span>
         </button>
       </nav>
 
       <div class="sidebar-footer">
+        <div class="lang-row">
+          <span class="lang-label" data-i18n="lang.label">Language</span>
+          <div class="segmented lang-switch" id="lang-switch" role="group" data-i18n-aria-label="lang.switchAria" aria-label="Application language">
+            <button type="button" class="seg" data-lang="en" data-i18n-title="lang.en" title="English">EN</button>
+            <button type="button" class="seg" data-lang="id" data-i18n-title="lang.id" title="Bahasa Indonesia">ID</button>
+          </div>
+        </div>
         <div class="sidebar-status" id="sidebar-status">
           <span class="phase-dot" id="sidebar-phase-dot" data-phase="disconnected"></span>
-          <span id="sidebar-phase-text">Terputus</span>
+          <span id="sidebar-phase-text" data-i18n="phase.disconnected">Disconnected</span>
         </div>
         <div class="app-meta" id="app-meta"></div>
         <div class="update-panel" id="update-panel">
-          <button type="button" class="btn ghost small update-check" id="btn-check-update">Periksa Pembaruan</button>
+          <button type="button" class="btn ghost small update-check" id="btn-check-update" data-i18n="sidebar.updateCheck">Check for Updates</button>
           <div class="update-note hidden" id="update-note" role="status"></div>
         </div>
       </div>
@@ -73,44 +80,44 @@
     <main class="main">
       <div id="global-banner" class="banner hidden" role="status"></div>
 
-      <!-- ============================ DASBOR ============================ -->
+      <!-- ============================ DASHBOARD ============================ -->
       <section class="view is-active" id="view-dashboard" data-view="dashboard">
         <header class="view-header">
           <div>
-            <h2>Dasbor Koneksi</h2>
-            <p class="muted">Akses halaman internal lewat VPN; halaman eksternal tetap memakai koneksi internet biasa.</p>
+            <h2 data-i18n="dashboard.title">Connection Dashboard</h2>
+            <p class="muted" data-i18n="dashboard.subtitle">Access internal pages through the VPN; external pages keep using your regular internet connection.</p>
           </div>
         </header>
 
         <div class="card status-card" id="status-card">
           <div class="status-top">
             <div class="status-heading">
-              <span class="phase-badge" id="phase-badge" data-phase="disconnected">Terputus</span>
-              <h3 id="status-title">VPN belum terhubung</h3>
-              <p class="muted" id="status-subtitle">Pilih profil lalu hubungkan untuk mengaktifkan rute dan DNS internal.</p>
+              <span class="phase-badge" id="phase-badge" data-phase="disconnected" data-i18n="phase.disconnected">Disconnected</span>
+              <h3 id="status-title" data-i18n="status.disconnected.title">VPN is not connected</h3>
+              <p class="muted" id="status-subtitle" data-i18n="status.disconnected.subtitle">Select a profile and connect to enable internal routes and DNS.</p>
             </div>
             <div class="status-actions" id="status-actions">
-              <button type="button" class="btn primary" id="btn-dashboard-connect">Hubungkan VPN</button>
+              <button type="button" class="btn primary" id="btn-dashboard-connect" data-i18n="connect.button">Connect VPN</button>
             </div>
           </div>
 
           <div class="connect-picker" id="dashboard-picker">
-            <label for="dashboard-profile">Profil VPN</label>
+            <label for="dashboard-profile" data-i18n="dashboard.profileLabel">VPN Profile</label>
             <select id="dashboard-profile"></select>
           </div>
 
           <div class="connect-steps hidden" id="connect-steps" aria-live="polite">
             <div class="connect-steps-head">
-              <span class="connect-steps-title" id="connect-step-current">Menyiapkan koneksi</span>
+              <span class="connect-steps-title" id="connect-step-current" data-i18n="step.prepare">Preparing connection</span>
               <span class="connect-steps-detail" id="connect-step-detail"></span>
             </div>
             <ol class="connect-step-list" id="connect-step-list">
-              <li data-index="0" data-step="prepare"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Menyiapkan koneksi</span></li>
-              <li data-index="1" data-step="starting"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Menjalankan OpenConnect</span></li>
-              <li data-index="2" data-step="authenticating"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Autentikasi &amp; verifikasi</span></li>
-              <li data-index="3" data-step="tunnel"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Membentuk terowongan</span></li>
-              <li data-index="4" data-step="applying_routes"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Menerapkan rute &amp; DNS</span></li>
-              <li data-index="5" data-step="ready"><span class="step-dot" aria-hidden="true"></span><span class="step-label">Sesi siap</span></li>
+              <li data-index="0" data-step="prepare"><span class="step-dot" aria-hidden="true"></span><span class="step-label" data-i18n="step.prepare">Preparing connection</span></li>
+              <li data-index="1" data-step="starting"><span class="step-dot" aria-hidden="true"></span><span class="step-label" data-i18n="step.starting.label">Starting OpenConnect</span></li>
+              <li data-index="2" data-step="authenticating"><span class="step-dot" aria-hidden="true"></span><span class="step-label" data-i18n="step.authenticating.label">Authentication &amp; verification</span></li>
+              <li data-index="3" data-step="tunnel"><span class="step-dot" aria-hidden="true"></span><span class="step-label" data-i18n="step.tunnel.label">Establishing tunnel</span></li>
+              <li data-index="4" data-step="applying_routes"><span class="step-dot" aria-hidden="true"></span><span class="step-label" data-i18n="step.applying_routes.label">Applying routes &amp; DNS</span></li>
+              <li data-index="5" data-step="ready"><span class="step-dot" aria-hidden="true"></span><span class="step-label" data-i18n="step.ready.label">Session ready</span></li>
             </ol>
           </div>
 
@@ -121,57 +128,57 @@
 
         <div class="grid-stats">
           <div class="card stat">
-            <span class="stat-label">Alamat IP</span>
-            <span class="stat-value" id="stat-ip">—</span>
+            <span class="stat-label" data-i18n="stat.ip">IP Address</span>
+            <span class="stat-value" id="stat-ip">-</span>
           </div>
           <div class="card stat">
-            <span class="stat-label">Interface</span>
-            <span class="stat-value" id="stat-interface">—</span>
+            <span class="stat-label" data-i18n="stat.interface">Interface</span>
+            <span class="stat-value" id="stat-interface">-</span>
           </div>
           <div class="card stat">
-            <span class="stat-label">Rute Internal</span>
+            <span class="stat-label" data-i18n="stat.routes">Internal Routes</span>
             <span class="stat-value" id="stat-routes-count">0</span>
           </div>
           <div class="card stat">
-            <span class="stat-label">Domain Internal</span>
+            <span class="stat-label" data-i18n="stat.domains">Internal Domains</span>
             <span class="stat-value" id="stat-domains-count">0</span>
           </div>
         </div>
 
         <div class="grid-two">
           <div class="card">
-            <h3 class="card-title">DNS Internal</h3>
+            <h3 class="card-title" data-i18n="dashboard.dnsTitle">Internal DNS</h3>
             <div id="dns-list" class="chip-list"></div>
           </div>
           <div class="card">
-            <h3 class="card-title">Profil Aktif</h3>
+            <h3 class="card-title" data-i18n="dashboard.activeProfileTitle">Active Profile</h3>
             <dl class="kv" id="active-profile-info"></dl>
           </div>
         </div>
 
         <div class="grid-two">
           <div class="card">
-            <h3 class="card-title" id="routes-list-title">Rute Internal Aktif</h3>
+            <h3 class="card-title" id="routes-list-title" data-i18n="dashboard.routesTitleActive">Active Internal Routes</h3>
             <div id="routes-list" class="chip-list"></div>
           </div>
           <div class="card">
-            <h3 class="card-title" id="domains-list-title">Domain Internal Aktif</h3>
+            <h3 class="card-title" id="domains-list-title" data-i18n="dashboard.domainsTitleActive">Active Internal Domains</h3>
             <div id="domains-list" class="chip-list"></div>
           </div>
         </div>
       </section>
 
-      <!-- ============================ PROFIL ============================ -->
+      <!-- ============================ PROFILES ============================ -->
       <section class="view" id="view-profiles" data-view="profiles">
         <div id="profiles-list-panel">
           <header class="view-header">
             <div>
-              <h2>Profil VPN</h2>
-              <p class="muted">Kelola gateway dan kredensial tiap profil. Daftar halaman internal berlaku global di menu Allowlist.</p>
+              <h2 data-i18n="profiles.title">VPN Profiles</h2>
+              <p class="muted" data-i18n="profiles.subtitle">Manage each profile's gateway and credentials. The internal pages list is shared globally under Allowlist.</p>
             </div>
             <div class="header-actions">
-              <button type="button" class="btn ghost" id="btn-open-import">Impor Konfigurasi</button>
-              <button type="button" class="btn primary" id="btn-add-profile">Tambah Profil</button>
+              <button type="button" class="btn ghost" id="btn-open-import" data-i18n="profiles.import">Import Configuration</button>
+              <button type="button" class="btn primary" id="btn-add-profile" data-i18n="profiles.add">Add Profile</button>
             </div>
           </header>
           <div id="profiles-list" class="profile-list"></div>
@@ -180,22 +187,22 @@
         <div id="profile-editor-panel" class="hidden">
           <header class="view-header">
             <div>
-              <h2 id="editor-title">Tambah Profil</h2>
-              <p class="muted" id="editor-subtitle">Isi data gateway dan kredensial profil. Allowlist halaman internal diatur global di menu Allowlist.</p>
+              <h2 id="editor-title" data-i18n="editor.addTitle">Add Profile</h2>
+              <p class="muted" id="editor-subtitle" data-i18n="editor.subtitleAdd">Enter the profile's gateway and credentials. Internal pages are configured globally under Allowlist.</p>
             </div>
             <div class="header-actions">
-              <button type="button" class="btn ghost" id="btn-editor-back">Kembali ke Daftar</button>
+              <button type="button" class="btn ghost" id="btn-editor-back" data-i18n="editor.back">Back to List</button>
             </div>
           </header>
 
           <form id="profile-form" class="card editor-form" novalidate>
             <div class="form-grid">
               <div class="field">
-                <label for="pf-name">Nama Profil</label>
-                <input id="pf-name" type="text" maxlength="80" placeholder="mis. Kantor Pusat" autocomplete="off" />
+                <label for="pf-name" data-i18n="field.name">Profile Name</label>
+                <input id="pf-name" type="text" maxlength="80" data-i18n-placeholder="field.namePlaceholder" placeholder="e.g. Head Office" autocomplete="off" />
               </div>
               <div class="field">
-                <label for="pf-protocol">Protokol</label>
+                <label for="pf-protocol" data-i18n="field.protocol">Protocol</label>
                 <select id="pf-protocol">
                   <option value="fortinet">Fortinet FortiGate</option>
                   <option value="anyconnect">Cisco AnyConnect</option>
@@ -207,51 +214,51 @@
                 </select>
               </div>
               <div class="field">
-                <label for="pf-gateway">Gateway</label>
-                <input id="pf-gateway" type="text" spellcheck="false" placeholder="vpn.example.com:443 atau 103.229.164.113:10443" autocomplete="off" />
-                <span class="hint">Host, host:port, atau URL. Port default 443 bila tidak ditulis.</span>
+                <label for="pf-gateway" data-i18n="field.gateway">Gateway</label>
+                <input id="pf-gateway" type="text" spellcheck="false" data-i18n-placeholder="field.gatewayPlaceholder" placeholder="vpn.example.com:443 or 203.0.113.10:10443" autocomplete="off" />
+                <span class="hint" data-i18n="field.gatewayHint">Host, host:port, or URL. Default port is 443 when omitted.</span>
               </div>
               <div class="field">
-                <label for="pf-username">Username</label>
+                <label for="pf-username" data-i18n="field.username">Username</label>
                 <input id="pf-username" type="text" spellcheck="false" autocomplete="off" />
               </div>
               <div class="field">
-                <label for="pf-password">Password</label>
+                <label for="pf-password" data-i18n="field.password">Password</label>
                 <input id="pf-password" type="password" autocomplete="new-password" />
-                <span class="hint" id="pf-password-hint">Password tidak pernah disimpan di profiles.json; disimpan di Windows Credential Manager.</span>
+                <span class="hint" id="pf-password-hint" data-i18n="editor.passwordHint">Passwords are never stored in profiles.json; they are kept in Windows Credential Manager.</span>
               </div>
               <div class="field">
-                <label for="pf-mtu">MTU</label>
+                <label for="pf-mtu" data-i18n="field.mtu">MTU</label>
                 <input id="pf-mtu" type="number" min="576" max="1500" step="1" value="1354" />
-                <span class="hint">Rentang 576–1500. Default 1354.</span>
+                <span class="hint" data-i18n="field.mtuHint">Range 576-1500. Default 1354.</span>
               </div>
               <div class="field">
-                <label for="pf-cert">Pin Sertifikat Server</label>
-                <input id="pf-cert" type="text" spellcheck="false" placeholder="pin-sha256:... atau 64 hex SHA-256" autocomplete="off" />
-                <span class="hint">Opsional. SHA-256 hex 64 karakter dikonversi menjadi <code>pin-sha256:</code>.</span>
+                <label for="pf-cert" data-i18n="field.cert">Server Certificate Pin</label>
+                <input id="pf-cert" type="text" spellcheck="false" data-i18n-placeholder="field.certPlaceholder" placeholder="pin-sha256:... or 64-char hex SHA-256" autocomplete="off" />
+                <span class="hint" data-i18n="field.certHint">Optional. A 64-character SHA-256 hex string is converted to `pin-sha256:`.</span>
               </div>
               <div class="field">
-                <label for="pf-authgroup">Auth Group</label>
-                <input id="pf-authgroup" type="text" spellcheck="false" placeholder="Opsional" autocomplete="off" />
+                <label for="pf-authgroup" data-i18n="field.authgroup">Auth Group</label>
+                <input id="pf-authgroup" type="text" spellcheck="false" data-i18n-placeholder="field.optional" placeholder="Optional" autocomplete="off" />
               </div>
             </div>
 
             <div class="check-row">
               <label class="check">
                 <input type="checkbox" id="pf-no-dtls" checked />
-                <span>Nonaktifkan DTLS (<code>--no-dtls</code>)</span>
+                <span data-i18n="field.noDtls">Disable DTLS (`--no-dtls`)</span>
               </label>
               <label class="check">
                 <input type="checkbox" id="pf-save-password" checked />
-                <span>Simpan password ke Windows Credential Manager</span>
+                <span data-i18n="field.savePassword">Save password to Windows Credential Manager</span>
               </label>
             </div>
 
-            <p class="hint">Allowlist halaman internal (domain, URL, IP, atau CIDR) berlaku global untuk semua profil dan diatur di menu <strong>Allowlist</strong>.</p>
+            <p class="hint" data-i18n="editor.allowlistHint">The internal pages allowlist (domains, URLs, IPs, or CIDRs) is global for all profiles and is managed under **Allowlist**.</p>
 
             <div class="form-actions">
-              <button type="button" class="btn ghost" id="btn-editor-cancel">Batal</button>
-              <button type="submit" class="btn primary" id="btn-editor-save">Simpan Profil</button>
+              <button type="button" class="btn ghost" id="btn-editor-cancel" data-i18n="common.cancel">Cancel</button>
+              <button type="submit" class="btn primary" id="btn-editor-save" data-i18n="editor.save">Save Profile</button>
             </div>
           </form>
         </div>
@@ -261,54 +268,54 @@
       <section class="view" id="view-allowlist" data-view="allowlist">
         <header class="view-header">
           <div>
-            <h2>Allowlist Global</h2>
-            <p class="muted">Daftar halaman internal (domain, URL, IP, atau CIDR) yang diakses lewat VPN. Berlaku untuk semua profil dan langsung dipakai saat menghubungkan.</p>
+            <h2 data-i18n="allowlist.title">Global Allowlist</h2>
+            <p class="muted" data-i18n="allowlist.subtitle">Internal pages (domains, URLs, IPs, or CIDRs) accessed through the VPN. Applies to all profiles and takes effect immediately when connecting.</p>
           </div>
         </header>
 
         <div class="card editor-form">
           <div class="editor-columns">
             <div class="field grow">
-              <label for="global-allowlist">Daftar Halaman Internal (Allowlist)</label>
-              <textarea id="global-allowlist" rows="16" spellcheck="false" placeholder="# Contoh:&#10;10.*&#10;192.168.*&#10;10.0.0.0/8&#10;10.1.2.3&#10;gitlab.example.com&#10;*.domain.com"></textarea>
-              <span class="hint">Satu entri per baris: wildcard IPv4 (<code>10.*</code>, <code>10.1.*</code>, <code>192.168.*</code>, <code>10.1.2.*</code>), CIDR (<code>10.0.0.0/8</code>), IP tunggal, domain (<code>gitlab.example.com</code>), wildcard domain (<code>*.domain.com</code> atau <code>.domain.com</code>), atau URL. Baris berawalan <code>#</code> adalah komentar. Wildcard IPv4 seperti <code>10.*</code> dikonversi menjadi CIDR <code>10.0.0.0/8</code>.</span>
+              <label for="global-allowlist" data-i18n="allowlist.label">Internal Pages List (Allowlist)</label>
+              <textarea id="global-allowlist" rows="16" spellcheck="false" data-i18n-placeholder="allowlist.placeholder" placeholder="# Example:&#10;10.*&#10;192.168.*&#10;10.0.0.0/8&#10;10.1.2.3&#10;gitlab.example.com&#10;*.domain.com"></textarea>
+              <span class="hint" data-i18n="allowlist.hint">One entry per line: IPv4 wildcard (`10.*`, `10.1.*`, `192.168.*`, `10.1.2.*`), CIDR (`10.0.0.0/8`), single IP, domain (`gitlab.example.com`), domain wildcard (`*.domain.com` or `.domain.com`), or URL. Lines starting with `#` are comments. IPv4 wildcards such as `10.*` are converted to CIDR `10.0.0.0/8`.</span>
             </div>
             <div class="preview-panel">
-              <h4>Pratinjau Allowlist</h4>
+              <h4 data-i18n="allowlist.previewTitle">Allowlist Preview</h4>
               <div id="global-allowlist-preview" class="allowlist-preview"></div>
             </div>
           </div>
 
           <div class="form-actions">
-            <button type="button" class="btn ghost" id="btn-allowlist-reload">Muat Ulang</button>
-            <button type="button" class="btn primary" id="btn-allowlist-save">Simpan Allowlist</button>
+            <button type="button" class="btn ghost" id="btn-allowlist-reload" data-i18n="common.reload">Reload</button>
+            <button type="button" class="btn primary" id="btn-allowlist-save" data-i18n="allowlist.save">Save Allowlist</button>
           </div>
         </div>
       </section>
 
-      <!-- ============================ LOG ============================ -->
+      <!-- ============================ LOGS ============================ -->
       <section class="view" id="view-logs" data-view="logs">
         <header class="view-header">
           <div>
-            <h2>Log Konsol</h2>
-            <p class="muted">Output <code>openconnect</code> dan pesan aplikasi. Buffer menyimpan 1000 entri terakhir.</p>
+            <h2 data-i18n="logs.title">Console Log</h2>
+            <p class="muted" data-i18n="logs.subtitle">`openconnect` output and application messages. Buffer keeps the last 1000 entries.</p>
           </div>
           <div class="header-actions">
-            <button type="button" class="btn ghost" id="btn-logs-reload">Muat Ulang</button>
-            <button type="button" class="btn ghost" id="btn-logs-clear">Bersihkan Log</button>
+            <button type="button" class="btn ghost" id="btn-logs-reload" data-i18n="common.reload">Reload</button>
+            <button type="button" class="btn ghost" id="btn-logs-clear" data-i18n="logs.clear">Clear Log</button>
           </div>
         </header>
         <div class="card log-card">
           <div class="log-toolbar">
-            <div class="segmented" id="log-filters" role="group" aria-label="Filter stream log">
-              <button type="button" class="seg is-active" data-filter="all">Semua</button>
+            <div class="segmented" id="log-filters" role="group" data-i18n-aria-label="logs.filterAria" aria-label="Log stream filter">
+              <button type="button" class="seg is-active" data-filter="all" data-i18n="logs.filterAll">All</button>
               <button type="button" class="seg" data-filter="app">App</button>
               <button type="button" class="seg" data-filter="stdout">stdout</button>
               <button type="button" class="seg" data-filter="stderr">stderr</button>
             </div>
             <label class="check small">
               <input type="checkbox" id="log-autoscroll" checked />
-              <span>Ikuti log terbaru</span>
+              <span data-i18n="logs.follow">Follow latest logs</span>
             </label>
           </div>
           <div class="log-console" id="log-console" role="log" aria-live="off"></div>
@@ -317,30 +324,30 @@
     </main>
   </div>
 
-  <!-- ============================ MODAL: HUBUNGKAN ============================ -->
+  <!-- ============================ MODAL: CONNECT ============================ -->
   <div class="modal-backdrop hidden" id="modal-connect" role="dialog" aria-modal="true" aria-labelledby="connect-modal-title">
     <form class="modal" id="connect-form" novalidate>
       <div class="modal-head">
-        <h3 id="connect-modal-title">Hubungkan VPN</h3>
-        <button type="button" class="icon-btn" data-close-modal="modal-connect" aria-label="Tutup">&times;</button>
+        <h3 id="connect-modal-title" data-i18n="connect.title">Connect VPN</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-connect" data-i18n-aria-label="common.close" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body">
         <div class="profile-summary" id="connect-profile-summary"></div>
         <div class="field">
-          <label for="connect-password">Password</label>
+          <label for="connect-password" data-i18n="field.password">Password</label>
           <input id="connect-password" type="password" autocomplete="off" />
           <span class="hint" id="connect-password-hint"></span>
         </div>
         <label class="check">
           <input type="checkbox" id="connect-remember" />
-          <span>Simpan password ke Windows Credential Manager</span>
+          <span data-i18n="connect.savePassword">Save password to Windows Credential Manager</span>
         </label>
         <p class="hint" id="connect-remember-hint"></p>
         <p class="connect-progress hidden" id="connect-progress" role="status"></p>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn ghost" data-close-modal="modal-connect">Batal</button>
-        <button type="submit" class="btn primary" id="connect-submit">Hubungkan</button>
+        <button type="button" class="btn ghost" data-close-modal="modal-connect" data-i18n="common.cancel">Cancel</button>
+        <button type="submit" class="btn primary" id="connect-submit" data-i18n="connect.submit">Connect</button>
       </div>
     </form>
   </div>
@@ -349,111 +356,111 @@
   <div class="modal-backdrop hidden" id="modal-prompt" role="dialog" aria-modal="true" aria-labelledby="prompt-title">
     <form class="modal" id="prompt-form" novalidate>
       <div class="modal-head">
-        <h3 id="prompt-title">Verifikasi Diperlukan</h3>
+        <h3 id="prompt-title" data-i18n="prompt.verifyTitle">Verification Required</h3>
       </div>
       <div class="modal-body">
         <p class="prompt-message" id="prompt-message"></p>
         <div class="field">
-          <label for="prompt-input" id="prompt-label">Kode verifikasi</label>
+          <label for="prompt-input" id="prompt-label" data-i18n="prompt.label">Verification code</label>
           <input id="prompt-input" type="text" autocomplete="one-time-code" spellcheck="false" />
-          <span class="hint">Jawaban dikirim langsung ke <code>openconnect</code> dan tidak dicatat ke log.</span>
+          <span class="hint" data-i18n="prompt.hint">The answer is sent directly to `openconnect` and is not written to the log.</span>
         </div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn ghost" id="prompt-cancel">Batalkan Koneksi</button>
-        <button type="submit" class="btn primary" id="prompt-submit">Kirim Jawaban</button>
+        <button type="button" class="btn ghost" id="prompt-cancel" data-i18n="prompt.cancel">Cancel Connection</button>
+        <button type="submit" class="btn primary" id="prompt-submit" data-i18n="prompt.submit">Send Answer</button>
       </div>
     </form>
   </div>
 
-  <!-- ============================ MODAL: IMPOR ============================ -->
+  <!-- ============================ MODAL: IMPORT ============================ -->
   <div class="modal-backdrop hidden" id="modal-import" role="dialog" aria-modal="true" aria-labelledby="import-title">
     <div class="modal modal-wide">
       <div class="modal-head">
-        <h3 id="import-title">Impor Konfigurasi</h3>
-        <button type="button" class="icon-btn" data-close-modal="modal-import" aria-label="Tutup">&times;</button>
+        <h3 id="import-title" data-i18n="import.title">Import Configuration</h3>
+        <button type="button" class="icon-btn" data-close-modal="modal-import" data-i18n-aria-label="common.close" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body">
-        <p class="muted">Tempel isi konfigurasi <strong>openfortivpn</strong> / <strong>openconnect</strong>, perintah CLI-nya, atau ekspor XML <strong>FortiClient</strong>, atau pilih berkas dari komputer. Password yang ditemukan tidak ditampilkan di pratinjau.</p>
+        <p class="muted" data-i18n="import.intro">Paste the contents of an **openfortivpn** / **openconnect** configuration or CLI command, or a **FortiClient** XML export, or choose a file from your computer. Any password found is not shown in the preview.</p>
         <div class="import-source">
           <label class="btn ghost file-btn">
             <input type="file" id="import-file" accept=".conf,.config,.ovpn,.txt,.ini,*/*" />
-            <span>Pilih Berkas…</span>
+            <span data-i18n="import.chooseFile">Choose File</span>
           </label>
-          <span class="hint" id="import-file-name">Belum ada berkas dipilih.</span>
+          <span class="hint" id="import-file-name" data-i18n="import.noFile">No file selected.</span>
         </div>
         <div class="field">
-          <label for="import-content">Isi Konfigurasi</label>
+          <label for="import-content" data-i18n="import.content">Configuration Content</label>
           <textarea id="import-content" rows="8" spellcheck="false" placeholder="host = vpn.example.com&#10;port = 10443&#10;username = budi&#10;trusted-cert = ..."></textarea>
         </div>
         <div class="field">
-          <label for="import-hint">Nama berkas / petunjuk format (opsional)</label>
-          <input id="import-hint" type="text" spellcheck="false" placeholder="mis. vpn.conf" autocomplete="off" />
+          <label for="import-hint" data-i18n="import.hintLabel">File name / format hint (optional)</label>
+          <input id="import-hint" type="text" spellcheck="false" data-i18n-placeholder="import.hintPlaceholder" placeholder="e.g. vpn.conf" autocomplete="off" />
         </div>
         <div class="field">
-          <label for="import-export-password">Password ekspor FortiClient (opsional)</label>
-          <input id="import-export-password" type="password" spellcheck="false" autocomplete="off" placeholder="Khusus berkas XML FortiClient yang diekspor dengan password" />
-          <span class="hint">Dipakai untuk mendekripsi username / password tersimpan (EncX) pada ekspor XML FortiClient (<code>FCConfig -p</code>). Tidak disimpan sebagai password VPN.</span>
+          <label for="import-export-password" data-i18n="import.exportPassword">FortiClient export password (optional)</label>
+          <input id="import-export-password" type="password" spellcheck="false" autocomplete="off" data-i18n-placeholder="import.exportPasswordPlaceholder" placeholder="Only for FortiClient XML files exported with a password" />
+          <span class="hint" data-i18n="import.exportPasswordHint">Used to decrypt stored usernames/passwords (EncX) in FortiClient XML exports (`FCConfig -p`). Not stored as a VPN password.</span>
         </div>
         <div class="import-actions">
-          <button type="button" class="btn" id="btn-import-preview">Pratinjau</button>
-          <span class="hint">Ekspor XML FortiClient dengan beberapa koneksi SSL-VPN: klik Pratinjau lalu Impor Semua Koneksi.</span>
+          <button type="button" class="btn" id="btn-import-preview" data-i18n="import.preview">Preview</button>
+          <span class="hint" data-i18n="import.multiHint">For FortiClient XML exports with multiple SSL-VPN connections: click Preview, then Import All Connections.</span>
         </div>
         <div id="import-preview" class="import-preview hidden"></div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn ghost" data-close-modal="modal-import">Tutup</button>
-        <button type="button" class="btn ghost hidden" id="btn-import-save-all" disabled>Impor Semua Koneksi</button>
-        <button type="button" class="btn primary" id="btn-import-save" disabled>Simpan Profil</button>
+        <button type="button" class="btn ghost" data-close-modal="modal-import" data-i18n="common.close">Close</button>
+        <button type="button" class="btn ghost hidden" id="btn-import-save-all" disabled data-i18n="import.saveAll">Import All Connections</button>
+        <button type="button" class="btn primary" id="btn-import-save" disabled data-i18n="import.saveProfile">Save Profile</button>
       </div>
     </div>
   </div>
 
-  <!-- ============================ MODAL: ELEVASI ADMINISTRATOR ============================ -->
+  <!-- ============================ MODAL: ELEVATION ============================ -->
   <div class="modal-backdrop hidden" id="modal-elevation" role="dialog" aria-modal="true" aria-labelledby="elevation-title">
     <div class="modal modal-sm">
       <div class="modal-head">
-        <h3 id="elevation-title">Jalankan sebagai Administrator?</h3>
+        <h3 id="elevation-title" data-i18n="elevation.title">Run as Administrator?</h3>
       </div>
       <div class="modal-body">
-        <p>SplitForti memerlukan hak <strong>Administrator</strong> untuk membuat adapter Wintun, mengatur rute internal, dan menerapkan aturan NRPT (DNS).</p>
-        <p class="muted">Aplikasi akan ditutup lalu dibuka ulang sebagai Administrator. Windows akan menampilkan konfirmasi UAC. Anda juga dapat melanjutkan tanpa Administrator untuk mengelola profil dan allowlist.</p>
+        <p data-i18n="elevation.body">SplitForti needs **Administrator** privileges to create the Wintun adapter, configure internal routes, and apply NRPT (DNS) rules.</p>
+        <p class="muted" data-i18n="elevation.body2">The app will close and reopen as Administrator. Windows will show a UAC prompt. You can also continue without Administrator to manage profiles and allowlists.</p>
         <div id="elevation-error" class="alert error hidden" role="alert"></div>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn ghost" id="btn-elevation-exit">Keluar</button>
-        <button type="button" class="btn ghost" id="btn-elevation-later">Lanjut Tanpa Administrator</button>
-        <button type="button" class="btn primary" id="btn-elevation-run">Jalankan sebagai Administrator</button>
+        <button type="button" class="btn ghost" id="btn-elevation-exit" data-i18n="elevation.exit">Exit</button>
+        <button type="button" class="btn ghost" id="btn-elevation-later" data-i18n="elevation.later">Continue Without Administrator</button>
+        <button type="button" class="btn primary" id="btn-elevation-run" data-i18n="elevation.run">Run as Administrator</button>
       </div>
     </div>
   </div>
 
-  <!-- ============================ MODAL: KONFIRMASI ============================ -->
+  <!-- ============================ MODAL: CONFIRM ============================ -->
   <div class="modal-backdrop hidden" id="modal-confirm" role="dialog" aria-modal="true" aria-labelledby="confirm-title">
     <div class="modal modal-sm">
       <div class="modal-head">
-        <h3 id="confirm-title">Konfirmasi</h3>
+        <h3 id="confirm-title" data-i18n="confirm.title">Confirm</h3>
       </div>
       <div class="modal-body">
         <p id="confirm-message"></p>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn ghost" id="confirm-cancel">Batal</button>
-        <button type="button" class="btn danger" id="confirm-ok">Hapus</button>
+        <button type="button" class="btn ghost" id="confirm-cancel" data-i18n="common.cancel">Cancel</button>
+        <button type="button" class="btn danger" id="confirm-ok" data-i18n="confirm.ok">Delete</button>
       </div>
     </div>
   </div>
 
-  <!-- ============================ MODAL: PEMBARUAN ============================ -->
+  <!-- ============================ MODAL: UPDATE ============================ -->
   <div class="modal-backdrop hidden" id="modal-update" role="dialog" aria-modal="true" aria-labelledby="update-title">
     <div class="modal">
       <div class="modal-head">
-        <h3 id="update-title">Pembaruan SplitForti</h3>
-        <button type="button" class="icon-btn" id="update-close-x" aria-label="Tutup">&times;</button>
+        <h3 id="update-title" data-i18n="update.title">SplitForti Update</h3>
+        <button type="button" class="icon-btn" id="update-close-x" data-i18n-aria-label="common.close" aria-label="Close">&times;</button>
       </div>
       <div class="modal-body">
         <div class="update-summary" id="update-summary"></div>
-        <div class="alert info hidden" id="update-checking" role="status">Memeriksa pembaruan terbaru di GitHub.</div>
+        <div class="alert info hidden" id="update-checking" role="status" data-i18n="update.checking">Checking GitHub for the latest update.</div>
         <div class="alert error hidden" id="update-error" role="alert"></div>
         <div class="alert success hidden" id="update-latest"></div>
         <div class="update-available hidden" id="update-available">
@@ -478,15 +485,16 @@
         <p class="hint" id="update-mode-hint"></p>
       </div>
       <div class="modal-foot">
-        <button type="button" class="btn ghost" id="update-close">Tutup</button>
-        <button type="button" class="btn ghost" id="update-recheck">Periksa Ulang</button>
-        <button type="button" class="btn primary hidden" id="btn-install-update">Unduh &amp; Pasang Pembaruan</button>
+        <button type="button" class="btn ghost" id="update-close" data-i18n="update.close">Close</button>
+        <button type="button" class="btn ghost" id="update-recheck" data-i18n="update.recheck">Check Again</button>
+        <button type="button" class="btn primary hidden" id="btn-install-update" data-i18n="update.install">Download &amp; Install Update</button>
       </div>
     </div>
   </div>
 
   <div id="toast-container" class="toast-container" aria-live="polite"></div>
 
+  <script src="i18n.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

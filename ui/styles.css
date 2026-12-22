@@ -224,6 +224,25 @@ code {
   min-height: 0;
 }
 
+.lang-row {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 8px;
+  padding: 0 4px;
+}
+
+.lang-label {
+  font-size: 11.5px;
+  font-weight: 600;
+  color: var(--muted);
+}
+
+.lang-switch .seg {
+  padding: 3px 9px;
+  font-size: 11px;
+}
+
 .sidebar-status {
   display: flex;
   align-items: center;

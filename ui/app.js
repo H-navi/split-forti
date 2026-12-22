@@ -11,49 +11,69 @@
 
   const TERMINAL_STREAMS = ['app', 'stdout', 'stderr'];
 
-  const PHASE_LABEL = {
-    disconnected: 'Terputus',
-    connecting: 'Menghubungkan…',
-    connected: 'Terhubung',
-    disconnecting: 'Memutuskan…',
+  const I18N = window.SplitFortiI18n || null;
+
+  function t(key, params) {
+    return I18N ? I18N.t(key, params) : key;
+  }
+
+  function tn(baseKey, count, params) {
+    return I18N ? I18N.tn(baseKey, count, params) : baseKey;
+  }
+
+  function currentLang() {
+    return I18N ? I18N.getLanguage() : 'en';
+  }
+
+  function localeTag() {
+    return currentLang() === 'id' ? 'id-ID' : 'en-US';
+  }
+
+  const PHASE_KEYS = {
+    disconnected: 'phase.disconnected',
+    connecting: 'phase.connecting',
+    connected: 'phase.connected',
+    disconnecting: 'phase.disconnecting',
   };
 
-  // Keterangan langkah koneksi; urutannya sama dengan daftar di index.html
-  // (langkah 0 "Menyiapkan koneksi" selesai saat perintah connect diterima).
-  const CONNECT_STEP_META = {
-    starting: {
-      label: 'Menjalankan OpenConnect',
-      hint: 'Menjalankan proses openconnect dan menyiapkan kanal sesi.',
-    },
-    authenticating: {
-      label: 'Autentikasi & verifikasi',
-      hint: 'Menunggu autentikasi server; OTP/2FA diminta bila diperlukan.',
-    },
-    tunnel: {
-      label: 'Membentuk terowongan',
-      hint: 'OpenConnect terhubung; menunggu detail rute dan DNS dari gateway.',
-    },
-    applying_routes: {
-      label: 'Menerapkan rute & DNS',
-      hint: 'Memasang rute split dan aturan NRPT.',
-    },
-    ready: {
-      label: 'Sesi siap',
-      hint: 'Rute split dan aturan NRPT sudah aktif.',
-    },
+  // Connection step keys; order matches the list in index.html
+  // (step 0 "Preparing connection" completes when the connect command is accepted).
+  const CONNECT_STEP_LABEL_KEYS = {
+    prepare: 'step.prepare',
+    starting: 'step.starting.label',
+    authenticating: 'step.authenticating.label',
+    tunnel: 'step.tunnel.label',
+    applying_routes: 'step.applying_routes.label',
+    ready: 'step.ready.label',
+  };
+  const CONNECT_STEP_HINT_KEYS = {
+    starting: 'step.starting.hint',
+    authenticating: 'step.authenticating.hint',
+    tunnel: 'step.tunnel.hint',
+    applying_routes: 'step.applying_routes.hint',
+    ready: 'step.ready.hint',
   };
   const CONNECT_STEP_ORDER = ['starting', 'authenticating', 'tunnel', 'applying_routes', 'ready'];
   const CONNECT_STEP_TOTAL = 6;
-  const CONNECT_IDLE_LABEL = 'Hubungkan';
-  const CONNECT_PREFLIGHT_TEXT =
-    'Langkah 1/6 - Menyiapkan koneksi: memvalidasi profil, allowlist, kredensial, dan berkas rute...';
 
-  const UPDATE_PHASE_LABEL = {
-    downloading: 'Mengunduh pembaruan...',
-    verifying: 'Memverifikasi tanda tangan...',
-    installing: 'Menyiapkan pemasangan...',
-    restarting: 'Menjalankan ulang aplikasi...',
+  function stepLabel(step) {
+    return t(CONNECT_STEP_LABEL_KEYS[step] || 'step.prepare');
+  }
+
+  function stepHint(step) {
+    return t(CONNECT_STEP_HINT_KEYS[step] || 'step.starting.hint');
+  }
+
+  const UPDATE_PHASE_KEYS = {
+    downloading: 'update.phase.downloading',
+    verifying: 'update.phase.verifying',
+    installing: 'update.phase.installing',
+    restarting: 'update.phase.restarting',
   };
+
+  function updatePhaseLabel(phase) {
+    return t(UPDATE_PHASE_KEYS[phase] || 'update.phase.processing');
+  }
 
   const PROTOCOL_LABEL = {
     fortinet: 'Fortinet',
@@ -65,12 +85,12 @@
     array: 'Array Networks',
   };
 
-  const FORMAT_LABEL = {
-    'openfortivpn-config': 'OpenFortiVPN · berkas konfigurasi',
-    'openfortivpn-cli': 'OpenFortiVPN · perintah CLI',
-    'openconnect-config': 'OpenConnect · berkas konfigurasi',
-    'openconnect-cli': 'OpenConnect · perintah CLI',
-    'forticlient-xml': 'FortiClient · ekspor XML',
+  const FORMAT_KEYS = {
+    'openfortivpn-config': 'format.openfortivpn-config',
+    'openfortivpn-cli': 'format.openfortivpn-cli',
+    'openconnect-config': 'format.openconnect-config',
+    'openconnect-cli': 'format.openconnect-cli',
+    'forticlient-xml': 'format.forticlient-xml',
   };
 
   const tauri = window.__TAURI__ || null;
@@ -84,6 +104,7 @@
     logs: [],
     appInfo: null,
     allowlist: { routes: [], domains: [], errors: [] },
+    allowlistPreview: null,
     activeTab: 'dashboard',
     selectedProfileId: '',
     editorOpen: false,
@@ -92,6 +113,7 @@
     logFilter: 'all',
     logAutoScroll: true,
     unreadLogs: false,
+    importFile: null,
     importPreview: null,
     importPreviewKey: null,
     importConnection: null,
@@ -103,6 +125,8 @@
     lastShownError: null,
     lastWarningsKey: null,
     elevationPromptShown: false,
+    confirmOptions: null,
+    lang: currentLang(),
     update: {
       checking: false,
       installing: false,
@@ -130,12 +154,12 @@
         return String(err);
       }
     }
-    return String(err == null ? 'Kesalahan tidak diketahui' : err);
+    return String(err == null ? t('error.unknown') : err);
   }
 
   async function invoke(command, args) {
     if (!tauri || !tauri.core || typeof tauri.core.invoke !== 'function') {
-      throw new Error('Jembatan Tauri tidak tersedia. Jalankan aplikasi melalui SplitForti.');
+      throw new Error(t('error.tauriUnavailable'));
     }
     return tauri.core.invoke(command, args || {});
   }
@@ -177,6 +201,53 @@
     return node;
   }
 
+  function appendRichText(node, text) {
+    const parts = String(text == null ? '' : text).split(/(\*\*[^*]+\*\*|`[^`]+`)/g);
+    for (const part of parts) {
+      if (!part) continue;
+      if (part.startsWith('**') && part.endsWith('**') && part.length > 4) {
+        node.appendChild(el('strong', { text: part.slice(2, -2) }));
+      } else if (part.startsWith('`') && part.endsWith('`') && part.length > 2) {
+        node.appendChild(el('code', { text: part.slice(1, -1) }));
+      } else {
+        node.appendChild(document.createTextNode(part));
+      }
+    }
+  }
+
+  function setTranslatedText(node, key, params) {
+    if (!node) return;
+    node.replaceChildren();
+    appendRichText(node, t(key, params));
+  }
+
+  function applyStaticTranslations() {
+    document.querySelectorAll('[data-i18n]').forEach((node) => {
+      if (node.dataset.busy === 'true') {
+        node.dataset.idleText = t(node.dataset.i18n);
+        return;
+      }
+      setTranslatedText(node, node.dataset.i18n);
+    });
+    document.querySelectorAll('[data-i18n-placeholder]').forEach((node) => {
+      node.setAttribute('placeholder', t(node.dataset.i18nPlaceholder));
+    });
+    document.querySelectorAll('[data-i18n-aria-label]').forEach((node) => {
+      node.setAttribute('aria-label', t(node.dataset.i18nAriaLabel));
+    });
+    document.querySelectorAll('[data-i18n-title]').forEach((node) => {
+      node.setAttribute('title', t(node.dataset.i18nTitle));
+    });
+  }
+
+  function updateLanguageSwitch() {
+    document.querySelectorAll('#lang-switch .seg').forEach((btn) => {
+      const active = btn.dataset.lang === state.lang;
+      btn.classList.toggle('is-active', active);
+      btn.setAttribute('aria-pressed', active ? 'true' : 'false');
+    });
+  }
+
   function $(id) {
     return document.getElementById(id);
   }
@@ -199,7 +270,7 @@
   }
 
   function phaseLabel(phase) {
-    return PHASE_LABEL[phase] || phase || 'Terputus';
+    return PHASE_KEYS[phase] ? t(PHASE_KEYS[phase]) : phase || t('phase.disconnected');
   }
 
   function protocolLabel(protocol) {
@@ -207,7 +278,8 @@
   }
 
   function formatLabel(format) {
-    return FORMAT_LABEL[format] || format || 'Tidak diketahui';
+    if (format && FORMAT_KEYS[format]) return t(FORMAT_KEYS[format]);
+    return format || t('format.unknown');
   }
 
   function shortOpenconnectVersion(version) {
@@ -232,7 +304,7 @@
   function renderChipList(container, items, chipClass, emptyText) {
     const list = Array.isArray(items) ? items : [];
     if (list.length === 0) {
-      container.replaceChildren(el('span', { class: 'chip-empty', text: emptyText || 'Belum ada data.' }));
+      container.replaceChildren(el('span', { class: 'chip-empty', text: emptyText || t('common.noData') }));
       return;
     }
     container.replaceChildren(
@@ -283,7 +355,7 @@
       el('button', {
         class: 'toast-close',
         type: 'button',
-        'aria-label': 'Tutup notifikasi',
+        'aria-label': t('toast.dismiss'),
         text: '×',
         onclick: () => dismissToast(node),
       }),
@@ -326,7 +398,10 @@
   function setButtonBusy(button, busy, busyText) {
     if (!button) return;
     if (busy) {
-      if (!button.dataset.idleText) button.dataset.idleText = button.textContent;
+      if (button.dataset.busy !== 'true') {
+        button.dataset.idleText = button.dataset.i18n ? t(button.dataset.i18n) : button.textContent;
+        button.dataset.busy = 'true';
+      }
       button.disabled = true;
       button.classList.add('is-busy');
       if (busyText) button.textContent = busyText;
@@ -336,6 +411,7 @@
       button.classList.remove('is-busy');
       button.textContent = idle;
       delete button.dataset.idleText;
+      delete button.dataset.busy;
     }
   }
 
@@ -347,29 +423,43 @@
     if (!button) return;
     button.disabled = false;
     button.classList.remove('is-busy');
-    button.textContent = CONNECT_IDLE_LABEL;
+    button.textContent = t('connect.submit');
     delete button.dataset.idleText;
+    delete button.dataset.busy;
   }
 
   function setConnectProgress(visible, text) {
     const progress = $('connect-progress');
     if (!progress) return;
-    progress.textContent = visible ? text || CONNECT_PREFLIGHT_TEXT : '';
+    progress.textContent = visible ? text || t('connect.preflight') : '';
     progress.classList.toggle('hidden', !visible);
   }
 
-  function openConfirm(options) {
-    $('confirm-title').textContent = options.title || 'Konfirmasi';
-    $('confirm-message').textContent = options.message || '';
+  function renderConfirm() {
+    const options = state.confirmOptions;
+    if (!options) return;
+    const title = options.titleKey ? t(options.titleKey, options.params) : options.title || t('confirm.title');
+    const message = options.messageKey ? t(options.messageKey, options.params) : options.message || '';
+    const confirmLabel = options.confirmLabelKey
+      ? t(options.confirmLabelKey, options.params)
+      : options.confirmLabel || t('confirm.ok');
+    $('confirm-title').textContent = title;
+    $('confirm-message').textContent = message;
     const ok = $('confirm-ok');
-    ok.textContent = options.confirmLabel || 'Hapus';
+    ok.textContent = confirmLabel;
     ok.className = 'btn ' + (options.danger === false ? 'primary' : 'danger');
+  }
+
+  function openConfirm(options) {
+    state.confirmOptions = options;
+    renderConfirm();
     confirmAction = typeof options.onConfirm === 'function' ? options.onConfirm : null;
-    openModal('modal-confirm', ok);
+    openModal('modal-confirm', $('confirm-ok'));
   }
 
   function closeConfirm() {
     confirmAction = null;
+    state.confirmOptions = null;
     hideModal('modal-confirm');
   }
 
@@ -417,7 +507,7 @@
     const runBtn = $('btn-elevation-run');
     const laterBtn = $('btn-elevation-later');
     const exitBtn = $('btn-elevation-exit');
-    setButtonBusy(runBtn, true, 'Menjalankan ulang…');
+    setButtonBusy(runBtn, true, t('elevation.rerunning'));
     if (laterBtn) laterBtn.disabled = true;
     if (exitBtn) exitBtn.disabled = true;
     try {
@@ -439,7 +529,7 @@
   async function handleElevationExit() {
     clearElevationError();
     const exitBtn = $('btn-elevation-exit');
-    setButtonBusy(exitBtn, true, 'Keluar…');
+    setButtonBusy(exitBtn, true, t('elevation.exiting'));
     try {
       await invoke('exit_app');
     } catch (err) {
@@ -449,7 +539,7 @@
   }
 
   async function handleBannerElevation(button) {
-    setButtonBusy(button, true, 'Menjalankan ulang…');
+    setButtonBusy(button, true, t('elevation.rerunning'));
     try {
       await invoke('relaunch_as_admin');
     } catch (err) {
@@ -496,32 +586,32 @@
     let level = 'warning';
 
     if (!info) {
-      meta.appendChild(el('div', { class: 'meta-row' }, [el('span', { text: 'Memuat info aplikasi…' })]));
+      meta.appendChild(el('div', { class: 'meta-row' }, [el('span', { text: t('meta.loading') })]));
     } else {
       const versionValue = el('span', {
         class: 'meta-value',
         text: 'v' + info.version,
-        title: 'Konfigurasi: ' + info.config_dir + '\nRuntime: ' + info.runtime_dir,
+        title: t('meta.config') + ': ' + info.config_dir + '\n' + t('meta.runtime') + ': ' + info.runtime_dir,
       });
-      meta.appendChild(el('div', { class: 'meta-row' }, [el('span', { text: 'Versi' }), versionValue]));
+      meta.appendChild(el('div', { class: 'meta-row' }, [el('span', { text: t('meta.version') }), versionValue]));
 
       meta.appendChild(
         el('div', { class: 'meta-row' }, [
-          el('span', { text: 'Administrator' }),
+          el('span', { text: t('meta.administrator') }),
           el('span', {
             class: 'badge ' + (info.is_elevated ? 'ok' : 'err'),
-            text: info.is_elevated ? 'Ya' : 'Tidak',
+            text: info.is_elevated ? t('meta.yes') : t('meta.no'),
           }),
         ]),
       );
 
       meta.appendChild(
         el('div', { class: 'meta-row' }, [
-          el('span', { text: 'Sidecar' }),
+          el('span', { text: t('meta.sidecar') }),
           el('span', {
             class: 'badge ' + (info.resources_ready ? 'ok' : 'err'),
-            text: info.resources_ready ? 'Siap' : 'Belum lengkap',
-            title: info.resources_dir || 'Direktori resource tidak ditemukan',
+            text: info.resources_ready ? t('meta.ready') : t('meta.incomplete'),
+            title: info.resources_dir || t('meta.resourcesMissingTitle'),
           }),
         ]),
       );
@@ -541,7 +631,7 @@
 
       meta.appendChild(
         el('div', { class: 'meta-row' }, [
-          el('span', { text: 'Kredensial' }),
+          el('span', { text: t('meta.credentials') }),
           el('span', {
             class: 'meta-value',
             text: info.credential_backend,
@@ -551,31 +641,30 @@
       );
 
       if (!info.is_elevated) {
-        items.push(
-          'SplitForti tidak berjalan sebagai Administrator. Klik "Jalankan sebagai Administrator" atau jalankan ulang aplikasi sebagai Administrator agar rute dan aturan DNS dapat diterapkan.',
-        );
+        items.push(t('banner.notElevated'));
       }
       if (!info.resources_ready) {
         level = 'error';
         items.push(
-          'Resource OpenConnect belum lengkap (openconnect.exe, wintun.dll, vpnc-script-win.js, splitforti-script.js). ' +
-            (info.resources_dir ? 'Direktori yang diperiksa: ' + info.resources_dir : 'Direktori resource tidak ditemukan.'),
+          t('banner.resourcesIncomplete') +
+            ' ' +
+            (info.resources_dir
+              ? t('banner.checkedDir', { dir: info.resources_dir })
+              : t('banner.resourceDirNotFound')),
         );
       }
     }
 
     if (!tauri) {
       level = 'error';
-      items.unshift(
-        'Jembatan Tauri tidak tersedia. Jalankan aplikasi melalui SplitForti, bukan dengan membuka index.html langsung di peramban.',
-      );
+      items.unshift(t('banner.tauriUnavailable'));
     }
 
     const banner = $('global-banner');
     if (items.length > 0) {
       banner.className = 'banner' + (level === 'error' ? ' error' : '');
       const children = [
-        el('strong', { text: level === 'error' ? 'Perhatian' : 'Peringatan' }),
+        el('strong', { text: level === 'error' ? t('banner.error') : t('banner.warning') }),
         ...items.map((text) => el('span', { text: text })),
       ];
       if (info && !info.is_elevated && tauri) {
@@ -583,7 +672,7 @@
           type: 'button',
           class: 'btn primary',
           id: 'btn-banner-elevate',
-          text: 'Jalankan sebagai Administrator',
+          text: t('elevation.run'),
         });
         elevateBtn.addEventListener('click', () => handleBannerElevation(elevateBtn));
         children.push(el('div', { class: 'banner-actions' }, [elevateBtn]));
@@ -603,7 +692,7 @@
         renderAppInfo();
       }
     } catch (err) {
-      toast('error', 'Gagal memuat info aplikasi: ' + errMessage(err));
+      toast('error', t('toast.loadAppInfoFailed', { err: errMessage(err) }));
     }
   }
 
@@ -614,8 +703,8 @@
   }
 
   function updateModeLabel(mode) {
-    if (mode === 'installer') return 'installer (NSIS)';
-    if (mode === 'portable') return 'portabel (satu berkas)';
+    if (mode === 'installer') return t('update.modeInstaller');
+    if (mode === 'portable') return t('update.modePortable');
     return mode ? String(mode) : '-';
   }
 
@@ -632,7 +721,7 @@
     const date = new Date(value);
     if (Number.isNaN(date.getTime())) return String(value);
     try {
-      return new Intl.DateTimeFormat('id-ID', { dateStyle: 'long', timeStyle: 'short' }).format(date);
+      return new Intl.DateTimeFormat(localeTag(), { dateStyle: 'long', timeStyle: 'short' }).format(date);
     } catch (_e) {
       return date.toLocaleString();
     }
@@ -643,39 +732,39 @@
     const note = $('update-note');
     if (!button) return;
     const u = state.update;
-    let label = 'Periksa Pembaruan';
+    let label = t('sidebar.updateCheck');
     let noteText = '';
     let noteKind = '';
     let disabled = false;
 
     if (!tauri) {
-      label = 'Pembaruan tidak tersedia';
-      noteText = 'Jalankan SplitForti untuk memeriksa pembaruan.';
+      label = t('update.sidebarUnavailable');
+      noteText = t('update.sidebarRunApp');
       noteKind = 'error';
       disabled = true;
     } else if (u.restartScheduled) {
-      label = 'Menjalankan ulang...';
-      noteText = 'Pembaruan siap dipasang.';
+      label = t('update.restarting');
+      noteText = t('update.sidebarRestartReady');
       noteKind = 'accent';
       disabled = true;
     } else if (u.installing) {
-      label = 'Memasang pembaruan...';
+      label = t('update.sidebarInstalling');
       const phase = u.progress && u.progress.phase ? u.progress.phase : '';
-      noteText = UPDATE_PHASE_LABEL[phase] || 'Menyiapkan pembaruan...';
+      noteText = phase ? updatePhaseLabel(phase) : t('update.sidebarPreparing');
       noteKind = 'accent';
       disabled = true;
     } else if (u.checking) {
-      label = 'Memeriksa...';
-      noteText = 'Menghubungi GitHub.';
+      label = t('update.sidebarChecking');
+      noteText = t('update.sidebarContacting');
       disabled = true;
     } else if (u.info && u.info.has_update) {
-      label = 'Pembaruan v' + u.info.latest_version + ' tersedia';
-      noteText = 'Klik untuk melihat detail dan memasang.';
+      label = t('update.sidebarAvailable', { version: u.info.latest_version });
+      noteText = t('update.sidebarAvailableNote');
       noteKind = 'accent';
     } else if (u.info && !u.info.has_update) {
-      noteText = 'SplitForti sudah versi terbaru.';
+      noteText = t('update.sidebarUpToDate');
     } else if (u.error) {
-      noteText = 'Pembaruan belum dapat diperiksa. Klik untuk coba lagi.';
+      noteText = t('update.sidebarErrorNote');
       noteKind = 'error';
     }
 
@@ -700,7 +789,7 @@
       info && info.has_update && !u.installing && !u.restartScheduled && phase !== 'disconnected',
     );
     warning.classList.toggle('hidden', !showWarning);
-    warning.textContent = showWarning ? 'Putuskan VPN terlebih dahulu sebelum memasang pembaruan.' : '';
+    warning.textContent = showWarning ? t('update.vpnWarning') : '';
 
     if (!info || !info.has_update || u.checking) {
       installBtn.classList.add('hidden');
@@ -709,10 +798,10 @@
     installBtn.classList.remove('hidden');
     installBtn.disabled = updateBusy() || phase !== 'disconnected';
     installBtn.textContent = u.restartScheduled
-      ? 'Menjalankan ulang...'
+      ? t('update.restarting')
       : u.installing
-        ? 'Memproses pembaruan...'
-        : 'Unduh & Pasang Pembaruan';
+        ? t('update.processing')
+        : t('update.install');
   }
 
   function renderUpdateModal() {
@@ -726,11 +815,11 @@
       const mode = info && info.mode ? info.mode : '';
       summary.replaceChildren(
         el('div', { class: 'update-summary-item' }, [
-          el('span', { text: 'Versi terpasang' }),
-          el('strong', { text: currentVersion ? 'v' + currentVersion : 'Memuat...' }),
+          el('span', { text: t('update.installedVersion') }),
+          el('strong', { text: currentVersion ? 'v' + currentVersion : t('update.loading') }),
         ]),
         el('div', { class: 'update-summary-item' }, [
-          el('span', { text: 'Mode pembaruan' }),
+          el('span', { text: t('update.modeLabel') }),
           el('strong', { text: mode ? updateModeLabel(mode) : '-' }),
         ]),
       );
@@ -749,7 +838,7 @@
     const showLatest = Boolean(info && !info.has_update && !u.checking && !u.error);
     if (latestEl) {
       latestEl.textContent = showLatest
-        ? 'SplitForti v' + (info.current_version || '') + ' adalah versi terbaru yang tersedia.'
+        ? t('update.latestMessage', { version: info.current_version || '' })
         : '';
       latestEl.classList.toggle('hidden', !showLatest);
     }
@@ -759,18 +848,18 @@
     if (available) available.classList.toggle('hidden', !showAvailable);
     if (showAvailable) {
       const versionEl = $('update-version');
-      if (versionEl) versionEl.textContent = 'Versi baru: v' + info.latest_version;
+      if (versionEl) versionEl.textContent = t('update.newVersion', { version: info.latest_version });
       const badgeEl = $('update-mode-badge');
       if (badgeEl) badgeEl.textContent = updateModeLabel(info.mode);
       const dateEl = $('update-date');
       if (dateEl) {
         const dateText = formatUpdateDate(info.date);
-        dateEl.textContent = dateText ? 'Dirilis ' + dateText : '';
+        dateEl.textContent = dateText ? t('update.released', { date: dateText }) : '';
         dateEl.classList.toggle('hidden', !dateText);
       }
       const notesEl = $('update-notes');
       if (notesEl) {
-        notesEl.textContent = info.notes ? 'Catatan rilis:\n' + info.notes : 'Tidak ada catatan rilis.';
+        notesEl.textContent = info.notes ? t('update.releaseNotes', { notes: info.notes }) : t('update.noNotes');
       }
     }
 
@@ -780,7 +869,7 @@
     if (showProgress) {
       const p = u.progress || {};
       const phase = String(p.phase || 'downloading');
-      const label = UPDATE_PHASE_LABEL[phase] || 'Memproses pembaruan...';
+      const label = updatePhaseLabel(phase);
       const downloaded = Number(p.downloaded_bytes) || 0;
       const total = typeof p.total_bytes === 'number' ? p.total_bytes : null;
       let percent = null;
@@ -796,7 +885,8 @@
       let detail = '';
       if (phase === 'downloading') {
         if (total && total > 0) detail = formatBytes(downloaded) + ' / ' + formatBytes(total);
-        else if (downloaded > 0) detail = formatBytes(downloaded) + ' diunduh';
+        else if (downloaded > 0)
+          detail = t('update.downloaded', { size: formatBytes(downloaded) });
       } else if (downloaded > 0) {
         detail = formatBytes(downloaded);
       }
@@ -807,13 +897,11 @@
     const modeHint = $('update-mode-hint');
     if (modeHint) {
       const mode = info && info.mode;
-      let hint = 'Pembaruan diperiksa dari manifest latest.json bertanda tangan pada rilis GitHub.';
+      let hint = t('update.modeHint.default');
       if (mode === 'installer') {
-        hint =
-          'Mode installer (NSIS): installer resmi diunduh, tanda tangannya diverifikasi, lalu pemasangan menggantikan versi lama dan SplitForti dijalankan ulang.';
+        hint = t('update.modeHint.installer');
       } else if (mode === 'portable') {
-        hint =
-          'Mode portabel: executable baru ditulis di folder SplitForti dan diverifikasi tanda tangannya, lalu menggantikan executable lama saat aplikasi ditutup untuk dijalankan ulang. Folder executable harus dapat ditulis.';
+        hint = t('update.modeHint.portable');
       }
       modeHint.textContent = hint;
     }
@@ -828,7 +916,7 @@
     const recheck = $('update-recheck');
     if (recheck) {
       recheck.disabled = updateBusy();
-      recheck.textContent = u.checking ? 'Memeriksa...' : 'Periksa Ulang';
+      recheck.textContent = u.checking ? t('update.sidebarChecking') : t('update.recheck');
     }
   }
 
@@ -855,14 +943,14 @@
       u.error = null;
       if (!opts.silent) {
         if (info && info.has_update) {
-          toast('info', 'Pembaruan SplitForti v' + info.latest_version + ' tersedia.');
+          toast('info', t('update.toastAvailable', { version: info.latest_version }));
         } else {
-          toast('success', 'SplitForti sudah memakai versi terbaru.');
+          toast('success', t('update.toastUpToDate'));
         }
       }
     } catch (err) {
       u.error = errMessage(err);
-      if (!opts.silent) toast('error', 'Gagal memeriksa pembaruan: ' + u.error);
+      if (!opts.silent) toast('error', t('update.toastCheckFailed', { err: u.error }));
     } finally {
       u.checking = false;
       renderUpdateUI();
@@ -871,7 +959,7 @@
 
   function handleCheckUpdateClick() {
     if (!tauri) {
-      toast('error', 'Jembatan Tauri tidak tersedia. Jalankan aplikasi melalui SplitForti.');
+      toast('error', t('error.tauriUnavailable'));
       return;
     }
     openModal('modal-update', $('update-recheck'));
@@ -884,7 +972,7 @@
     if (updateBusy() || !u.info || !u.info.has_update) return;
     const phase = state.status ? state.status.phase : 'disconnected';
     if (phase !== 'disconnected') {
-      u.error = 'Putuskan VPN terlebih dahulu sebelum memasang pembaruan.';
+      u.error = t('update.vpnWarning');
       renderUpdateUI();
       return;
     }
@@ -909,26 +997,21 @@
         renderUpdateUI();
         toast(
           'info',
-          portable
-            ? 'SplitForti akan ditutup sebentar lalu dibuka ulang dengan versi baru.'
-            : 'Installer pembaruan dijalankan. SplitForti akan ditutup lalu dijalankan ulang.',
+          portable ? t('update.toastPortableScheduled') : t('update.toastInstallerScheduled'),
         );
         window.setTimeout(async () => {
           try {
             await invoke('exit_app');
           } catch (err) {
             state.update.restartScheduled = false;
-            state.update.error =
-              'Pembaruan sudah disiapkan, tetapi aplikasi gagal ditutup otomatis: ' +
-              errMessage(err) +
-              '. Tutup SplitForti secara manual untuk menyelesaikan pemasangan.';
+            state.update.error = t('update.exitFailed', { err: errMessage(err) });
             renderUpdateUI();
           }
         }, portable ? 800 : 0);
       } else {
         u.installing = false;
         u.progress = null;
-        u.error = 'Hasil pemasangan pembaruan tidak dikenal: ' + String(outcome);
+        u.error = t('update.unknownOutcome', { outcome: String(outcome) });
         renderUpdateUI();
       }
     } catch (err) {
@@ -936,7 +1019,7 @@
       u.progress = null;
       u.error = errMessage(err);
       renderUpdateUI();
-      toast('error', 'Gagal memasang pembaruan: ' + u.error);
+      toast('error', t('update.toastInstallFailed', { err: u.error }));
     }
   }
 
@@ -962,7 +1045,7 @@
       }
       if (status) applyStatus(status);
     } catch (err) {
-      toast('error', 'Gagal menyinkronkan status: ' + errMessage(err));
+      toast('error', t('toast.syncFailed', { err: errMessage(err) }));
     }
   }
 
@@ -994,9 +1077,9 @@
   function updateDocumentTitle() {
     const s = state.status;
     if (s && s.phase === 'connected' && s.active_profile_name) {
-      document.title = s.active_profile_name + ' (Terhubung) — SplitForti';
+      document.title = t('title.connected', { name: s.active_profile_name });
     } else if (s && s.phase === 'connecting' && s.active_profile_name) {
-      document.title = 'Menghubungkan ' + s.active_profile_name + '… — SplitForti';
+      document.title = t('title.connecting', { name: s.active_profile_name });
     } else {
       document.title = 'SplitForti';
     }
@@ -1027,17 +1110,16 @@
 
     const title = $('connect-step-current');
     const detail = $('connect-step-detail');
-    const meta = CONNECT_STEP_META[rawStep] || CONNECT_STEP_META.starting;
     if (isReady) {
-      title.textContent = 'Sesi siap';
-      detail.textContent = (status && status.step_detail) || CONNECT_STEP_META.ready.hint;
+      title.textContent = stepLabel('ready');
+      detail.textContent = (status && status.step_detail) || stepHint('ready');
     } else {
-      const label = orderIndex >= 0 ? meta.label : 'Menyiapkan koneksi';
+      const label = orderIndex >= 0 ? stepLabel(rawStep) : stepLabel('prepare');
       title.textContent =
         status && status.prompt
-          ? 'Menunggu jawaban verifikasi'
-          : 'Langkah ' + (currentIndex + 1) + '/' + CONNECT_STEP_TOTAL + ' - ' + label;
-      detail.textContent = (status && status.step_detail) || meta.hint;
+          ? t('status.waitingVerification')
+          : t('status.stepCounter', { current: currentIndex + 1, total: CONNECT_STEP_TOTAL, label: label });
+      detail.textContent = (status && status.step_detail) || stepHint(orderIndex >= 0 ? rawStep : 'starting');
     }
   }
 
@@ -1073,23 +1155,20 @@
     badge.dataset.phase = phase;
     badge.textContent = label;
 
-    let title = 'VPN belum terhubung';
-    let subtitle = 'Pilih profil lalu hubungkan untuk mengaktifkan rute dan DNS internal.';
+    let title = t('status.disconnected.title');
+    let subtitle = t('status.disconnected.subtitle');
     if (phase === 'connecting') {
-      const stepHint =
-        s.step_detail ||
-        (CONNECT_STEP_META[s.step] && CONNECT_STEP_META[s.step].hint) ||
-        'Menyiapkan koneksi...';
-      title = 'Menghubungkan ke ' + profileName + '…';
-      subtitle = s.prompt ? 'openconnect menunggu jawaban verifikasi Anda.' : stepHint;
+      const hint = s.step_detail || stepHint(s.step) || t('status.preparingConnection');
+      title = t('status.connectingTitle', { name: profileName });
+      subtitle = s.prompt ? t('status.promptWaiting') : hint;
     } else if (phase === 'connected') {
-      title = profileName + ' terhubung';
-      subtitle = 'Halaman internal diarahkan lewat VPN; halaman eksternal tetap memakai koneksi internet biasa.';
+      title = t('status.connectedTitle', { name: profileName });
+      subtitle = t('status.connectedSubtitle');
     } else if (phase === 'disconnecting') {
-      title = 'Memutuskan koneksi…';
-      subtitle = 'Menghentikan openconnect dan membersihkan rute serta aturan DNS internal.';
+      title = t('status.disconnectingTitle');
+      subtitle = t('status.disconnectingSubtitle');
     } else if (s.last_error) {
-      subtitle = 'Koneksi sebelumnya berakhir dengan kesalahan. Periksa detail di bawah, lalu coba lagi.';
+      subtitle = t('status.lastErrorSubtitle');
     }
     $('status-title').textContent = title;
     $('status-subtitle').textContent = subtitle;
@@ -1104,19 +1183,19 @@
           el('button', {
             class: 'btn primary',
             type: 'button',
-            text: 'Tambah Profil',
+            text: t('status.addProfile'),
             onclick: () => openEditor(null),
           }),
         );
         actions.push(
-          el('button', { class: 'btn ghost', type: 'button', text: 'Impor Konfigurasi', onclick: openImportModal }),
+          el('button', { class: 'btn ghost', type: 'button', text: t('status.importConfig'), onclick: openImportModal }),
         );
       } else {
         actions.push(
           el('button', {
             class: 'btn primary',
             type: 'button',
-            text: 'Hubungkan VPN',
+            text: t('connect.button'),
             disabled: !selected,
             onclick: () => {
               const item = selectedProfileItem();
@@ -1126,16 +1205,16 @@
         );
       }
     } else if (phase === 'connecting' || phase === 'connected') {
-      actions.push(el('button', { class: 'btn danger', type: 'button', text: 'Putuskan VPN', onclick: doDisconnect }));
+      actions.push(el('button', { class: 'btn danger', type: 'button', text: t('status.disconnect'), onclick: doDisconnect }));
     } else {
-      actions.push(el('button', { class: 'btn danger', type: 'button', text: 'Memutuskan…', disabled: true }));
+      actions.push(el('button', { class: 'btn danger', type: 'button', text: t('status.disconnectingButton'), disabled: true }));
     }
     actions.push(
       el('button', {
         class: 'btn ghost small',
         type: 'button',
-        text: 'Sinkronkan',
-        title: 'Sinkronkan status dan info aplikasi dari backend',
+        text: t('status.sync'),
+        title: t('status.syncTitle'),
         onclick: syncFromBackend,
       }),
     );
@@ -1151,7 +1230,7 @@
     if (s.last_error) {
       errorBox.classList.remove('hidden');
       errorBox.replaceChildren(
-        el('div', { class: 'alert-title', text: 'Kesalahan' }),
+        el('div', { class: 'alert-title', text: t('status.errorTitle') }),
         el('div', { text: s.last_error }),
       );
     } else {
@@ -1165,7 +1244,7 @@
     if (warnings.length > 0) {
       warningBox.classList.remove('hidden');
       warningBox.replaceChildren(
-        el('div', { class: 'alert-title', text: 'Peringatan (' + warnings.length + ')' }),
+        el('div', { class: 'alert-title', text: t('status.warningsTitle', { count: warnings.length }) }),
         el('ul', { class: 'alert-list' }, warnings.map((w) => el('li', { text: w }))),
       );
     } else {
@@ -1176,7 +1255,7 @@
     // Prompt inline
     const promptBox = $('status-prompt');
     if (s.prompt) {
-      const kindLabel = s.prompt.kind === 'otp' ? 'OTP' : 'Verifikasi';
+      const kindLabel = s.prompt.kind === 'otp' ? 'OTP' : t('prompt.kindVerify');
       promptBox.classList.remove('hidden');
       promptBox.replaceChildren(
         el('div', {}, [el('strong', { text: kindLabel + ': ' }), document.createTextNode(s.prompt.message)]),
@@ -1184,7 +1263,7 @@
           el('button', {
             class: 'btn small',
             type: 'button',
-            text: 'Jawab…',
+            text: t('prompt.answerAction'),
             onclick: () => openModal('modal-prompt', $('prompt-input')),
           }),
         ]),
@@ -1211,38 +1290,38 @@
     const domainsShown = showSession ? s.domains || [] : allow.domains;
     $('stat-routes-count').textContent = String(routesShown.length);
     $('stat-domains-count').textContent = String(domainsShown.length);
-    $('stat-routes-count').title = showSession ? 'Rute IPv4 sesi aktif' : 'Target rute IPv4 dari allowlist global';
-    $('stat-domains-count').title = showSession ? 'Domain internal sesi aktif' : 'Target domain internal dari allowlist global';
+    $('stat-routes-count').title = showSession
+      ? t('dashboard.routesTooltipSession')
+      : t('dashboard.routesTooltipGlobal');
+    $('stat-domains-count').title = showSession
+      ? t('dashboard.domainsTooltipSession')
+      : t('dashboard.domainsTooltipGlobal');
 
     $('routes-list-title').textContent = showSession
-      ? 'Rute Internal Aktif'
-      : 'Target Rute Internal (Allowlist Global)';
+      ? t('dashboard.routesTitleActive')
+      : t('dashboard.routesTitleGlobal');
     $('domains-list-title').textContent = showSession
-      ? 'Domain Internal Aktif'
-      : 'Target Domain Internal (Allowlist Global)';
+      ? t('dashboard.domainsTitleActive')
+      : t('dashboard.domainsTitleGlobal');
 
     // Daftar detail
     renderChipList(
       $('dns-list'),
       s.dns_servers,
       'dns',
-      phase === 'connected' ? 'Sesi tidak melaporkan DNS internal.' : 'Belum ada sesi aktif.',
+      phase === 'connected' ? t('dashboard.noDnsConnected') : t('dashboard.noActiveSession'),
     );
     renderChipList(
       $('routes-list'),
       routesShown,
       'route',
-      showSession
-        ? 'Sesi tidak melaporkan rute internal.'
-        : 'Allowlist global belum berisi rute IPv4. Atur di menu Allowlist.',
+      showSession ? t('dashboard.noRoutesSession') : t('dashboard.noRoutesGlobal'),
     );
     renderChipList(
       $('domains-list'),
       domainsShown,
       'domain',
-      showSession
-        ? 'Tidak ada domain internal aktif.'
-        : 'Allowlist global belum berisi domain internal. Atur di menu Allowlist.',
+      showSession ? t('dashboard.noDomainsSession') : t('dashboard.noDomainsGlobal'),
     );
 
     // Profil aktif
@@ -1251,15 +1330,15 @@
     if (s.active_profile_id || s.active_profile_name) {
       const match = state.profiles.find((item) => item.profile.id === s.active_profile_id);
       const profile = match ? match.profile : null;
-      appendKv(info, 'Profil', s.active_profile_name || '—');
-      appendKv(info, 'Gateway', profile ? profile.gateway : '—');
-      appendKv(info, 'Username', profile ? profile.username : '—');
-      appendKv(info, 'Protokol', profile ? protocolLabel(profile.protocol) : '—');
-      appendKv(info, 'Fase', label);
-      appendKv(info, 'ID Profil', el('span', { class: 'chip', text: s.active_profile_id || '—' }));
+      appendKv(info, t('kv.profile'), s.active_profile_name || '—');
+      appendKv(info, t('kv.gateway'), profile ? profile.gateway : '—');
+      appendKv(info, t('kv.username'), profile ? profile.username : '—');
+      appendKv(info, t('kv.protocol'), profile ? protocolLabel(profile.protocol) : '—');
+      appendKv(info, t('kv.phase'), label);
+      appendKv(info, t('kv.profileId'), el('span', { class: 'chip', text: s.active_profile_id || '—' }));
     } else {
-      appendKv(info, 'Status', 'Tidak ada sesi VPN aktif.');
-      appendKv(info, 'Petunjuk', 'Pilih profil di atas lalu klik "Hubungkan VPN".');
+      appendKv(info, t('kv.status'), t('kv.noSession'));
+      appendKv(info, t('kv.hint'), t('kv.hintConnect'));
     }
 
     updateDocumentTitle();
@@ -1312,6 +1391,13 @@
 
   /* -------------------------------------------------------- prompt / OTP UI */
 
+  function applyPromptTexts(prompt) {
+    $('prompt-title').textContent = prompt.kind === 'otp' ? t('prompt.otpTitle') : t('prompt.verifyTitle');
+    $('prompt-message').textContent = prompt.message || t('prompt.messageFallback');
+    $('prompt-label').textContent = prompt.kind === 'otp' ? t('prompt.otpLabel') : t('prompt.answerLabel');
+    $('prompt-input').placeholder = prompt.kind === 'otp' ? t('prompt.otpPlaceholder') : t('prompt.answerPlaceholder');
+  }
+
   function syncPromptModal() {
     const prompt = state.status ? state.status.prompt : null;
     const backdrop = $('modal-prompt');
@@ -1324,12 +1410,8 @@
     const wasHidden = backdrop.classList.contains('hidden');
     if (state.promptKey !== key) {
       state.promptKey = key;
-      $('prompt-title').textContent = prompt.kind === 'otp' ? 'Kode Verifikasi (OTP)' : 'Verifikasi Diperlukan';
-      $('prompt-message').textContent = prompt.message || 'Masukkan jawaban yang diminta.';
-      $('prompt-label').textContent = prompt.kind === 'otp' ? 'Kode OTP / token' : 'Jawaban';
-      const input = $('prompt-input');
-      input.value = '';
-      input.placeholder = prompt.kind === 'otp' ? 'mis. 123456' : 'Ketik jawaban';
+      applyPromptTexts(prompt);
+      $('prompt-input').value = '';
     }
     if (wasHidden) openModal('modal-prompt', $('prompt-input'));
   }
@@ -1340,12 +1422,12 @@
     const input = $('prompt-input');
     const code = input.value.trim();
     if (!code) {
-      toast('warning', 'Masukkan jawaban terlebih dahulu.');
+      toast('warning', t('prompt.enterAnswer'));
       input.focus();
       return;
     }
     state.promptBusy = true;
-    setButtonBusy($('prompt-submit'), true, 'Mengirim…');
+    setButtonBusy($('prompt-submit'), true, t('prompt.sending'));
     try {
       await invoke('submit_otp', { code: code });
       input.value = '';
@@ -1354,7 +1436,7 @@
       input.focus();
     } finally {
       state.promptBusy = false;
-      setButtonBusy($('prompt-submit'), false, 'Kirim Jawaban');
+      setButtonBusy($('prompt-submit'), false, t('prompt.submit'));
     }
   }
 
@@ -1372,48 +1454,53 @@
 
   /* ------------------------------------------------------------ connect UI */
 
-  function openConnectModal(item) {
-    const phase = state.status ? state.status.phase : 'disconnected';
-    if (phase !== 'disconnected') {
-      toast('info', 'Masih ada sesi VPN yang aktif. Putuskan terlebih dahulu.');
-      return;
-    }
+  function renderConnectModalTexts() {
+    const item = state.profiles.find((entry) => entry.profile.id === state.connectTargetId);
+    if (!item) return;
     const p = item.profile;
     const allow = normalizeAllowlist(state.allowlist);
-    state.connectTargetId = p.id;
     const allowText =
       allow.routes.length + allow.domains.length > 0
-        ? 'Allowlist global: ' +
-          allow.routes.length +
-          ' rute IPv4 · ' +
-          allow.domains.length +
-          ' domain internal'
-        : 'Allowlist global masih kosong — atur dulu di menu Allowlist';
+        ? t('connect.allowSummary', { routes: allow.routes.length, domains: allow.domains.length })
+        : t('connect.allowEmpty');
     $('connect-profile-summary').replaceChildren(
       el('strong', { text: p.name }),
       el('span', {
-        text: p.gateway + ' · ' + (p.username || 'tanpa username') + ' · ' + protocolLabel(p.protocol),
+        text:
+          p.gateway +
+          ' · ' +
+          (p.username || t('connect.noUsername')) +
+          ' · ' +
+          protocolLabel(p.protocol),
       }),
       el('span', { text: allowText }),
     );
 
     const password = $('connect-password');
+    if (item.has_saved_password) {
+      password.placeholder = t('connect.savedPlaceholder');
+      $('connect-password-hint').textContent = t('connect.savedHint');
+      $('connect-remember-hint').textContent = t('connect.savedRememberHint');
+    } else {
+      password.placeholder = t('connect.passwordPlaceholder');
+      $('connect-password-hint').textContent = t('connect.noSavedHint');
+      $('connect-remember-hint').textContent = t('connect.rememberHint');
+    }
+  }
+
+  function openConnectModal(item) {
+    const phase = state.status ? state.status.phase : 'disconnected';
+    if (phase !== 'disconnected') {
+      toast('info', t('connect.activeSession'));
+      return;
+    }
+    state.connectTargetId = item.profile.id;
+    const password = $('connect-password');
     password.value = '';
     $('connect-remember').checked = Boolean(item.has_saved_password);
-    if (item.has_saved_password) {
-      password.placeholder = 'Kosongkan untuk memakai password tersimpan';
-      $('connect-password-hint').textContent =
-        'Password tersimpan di Windows Credential Manager. Isi password baru hanya jika ingin menggantinya.';
-      $('connect-remember-hint').textContent =
-        'Bila password baru diisi: centang agar disimpan, atau hapus centang untuk memakainya sekali saja (password tersimpan lama dihapus). Bila kolom dikosongkan, password tersimpan tetap dipakai.';
-    } else {
-      password.placeholder = 'Masukkan password VPN';
-      $('connect-password-hint').textContent = 'Belum ada password tersimpan untuk profil ini.';
-      $('connect-remember-hint').textContent =
-        'Centang agar password disimpan ke Windows Credential Manager untuk pemakaian berikutnya.';
-    }
+    renderConnectModalTexts();
     if (state.connectBusy) {
-      setButtonBusy($('connect-submit'), true, 'Menyiapkan…');
+      setButtonBusy($('connect-submit'), true, t('connect.preparing'));
       setConnectProgress(true);
     } else {
       resetConnectSubmit();
@@ -1427,7 +1514,7 @@
     if (state.connectBusy) return;
     const item = state.profiles.find((entry) => entry.profile.id === state.connectTargetId);
     if (!item) {
-      toast('error', 'Profil tidak ditemukan. Muat ulang daftar profil.');
+      toast('error', t('connect.profileNotFound'));
       setConnectProgress(false);
       hideModal('modal-connect');
       return;
@@ -1435,12 +1522,12 @@
     const password = $('connect-password').value;
     const remember = $('connect-remember').checked;
     if (!password && !item.has_saved_password) {
-      toast('error', 'Password wajib diisi untuk profil yang belum memiliki password tersimpan.');
+      toast('error', t('connect.passwordRequired'));
       $('connect-password').focus();
       return;
     }
     state.connectBusy = true;
-    setButtonBusy($('connect-submit'), true, 'Menyiapkan…');
+    setButtonBusy($('connect-submit'), true, t('connect.preparing'));
     setConnectProgress(true);
     try {
       await invoke('connect', {
@@ -1467,7 +1554,7 @@
     try {
       state.profiles = await invoke('list_profiles');
     } catch (err) {
-      toast('error', 'Gagal memuat daftar profil: ' + errMessage(err));
+      toast('error', t('toast.loadProfilesFailed', { err: errMessage(err) }));
     }
     $('nav-profile-count').textContent = String(state.profiles.length);
     renderSessionViews();
@@ -1480,13 +1567,21 @@
     if (state.profiles.length === 0) {
       container.replaceChildren(
         el('div', { class: 'empty-state' }, [
-          el('h3', { text: 'Belum ada profil VPN' }),
-          el('p', {
-            text: 'Tambahkan profil secara manual atau impor konfigurasi openfortivpn/openconnect yang sudah ada. Daftar halaman internal (domain atau IP) yang boleh diakses lewat VPN berlaku global untuk semua profil dan diatur di menu Allowlist.',
-          }),
+          el('h3', { text: t('profiles.emptyTitle') }),
+          el('p', { text: t('profiles.emptyBody') }),
           el('div', { class: 'empty-actions' }, [
-            el('button', { class: 'btn primary', type: 'button', text: 'Tambah Profil', onclick: () => openEditor(null) }),
-            el('button', { class: 'btn ghost', type: 'button', text: 'Impor Konfigurasi', onclick: openImportModal }),
+            el('button', {
+              class: 'btn primary',
+              type: 'button',
+              text: t('profiles.add'),
+              onclick: () => openEditor(null),
+            }),
+            el('button', {
+              class: 'btn ghost',
+              type: 'button',
+              text: t('profiles.import'),
+              onclick: openImportModal,
+            }),
           ]),
         ]),
       );
@@ -1506,8 +1601,8 @@
         el('span', { class: 'profile-name', text: p.name }),
         el('span', { class: 'badge accent', text: protocolLabel(p.protocol) }),
         item.has_saved_password
-          ? el('span', { class: 'badge ok', text: 'Password tersimpan' })
-          : el('span', { class: 'badge neutral', text: 'Tanpa password tersimpan' }),
+          ? el('span', { class: 'badge ok', text: t('profiles.savedPassword') })
+          : el('span', { class: 'badge neutral', text: t('profiles.noSavedPassword') }),
       ];
       if (isActive) titleRow.push(el('span', { class: 'badge ok', text: phaseLabel(phase) }));
 
@@ -1515,40 +1610,44 @@
         metaPair('Gateway', p.gateway || '—'),
         metaPair('Username', p.username || '—'),
         metaPair('MTU', String(p.mtu)),
-        p.no_dtls ? metaPair('DTLS', 'nonaktif') : null,
-        p.server_cert ? metaPair('Pin sertifikat', 'ada') : null,
-        p.authgroup ? metaPair('Auth group', p.authgroup) : null,
+        p.no_dtls ? metaPair('DTLS', t('profiles.dtlsOff')) : null,
+        p.server_cert ? metaPair(t('field.cert'), t('profiles.certPresent')) : null,
+        p.authgroup ? metaPair(t('profiles.authGroup'), p.authgroup) : null,
       ].filter(Boolean);
 
       const allowRow = [];
       const globalAllow = normalizeAllowlist(state.allowlist);
       if (globalAllow.routes.length === 0 && globalAllow.domains.length === 0) {
-        allowRow.push(el('span', { class: 'chip-empty', text: 'Allowlist global kosong — atur halaman internal di menu Allowlist.' }));
+        allowRow.push(el('span', { class: 'chip-empty', text: t('profiles.allowEmpty') }));
       } else {
-        allowRow.push(el('span', { class: 'chip', text: 'Allowlist global dipakai bersama' }));
-        allowRow.push(el('span', { class: 'chip route', text: globalAllow.routes.length + ' rute IPv4' }));
-        allowRow.push(el('span', { class: 'chip domain', text: globalAllow.domains.length + ' domain internal' }));
+        allowRow.push(el('span', { class: 'chip', text: t('profiles.allowShared') }));
+        allowRow.push(
+          el('span', { class: 'chip route', text: tn('profiles.routesCount', globalAllow.routes.length) }),
+        );
+        allowRow.push(
+          el('span', { class: 'chip domain', text: tn('profiles.domainsCount', globalAllow.domains.length) }),
+        );
       }
 
       const actions = [
         el('button', {
           class: 'btn primary small',
           type: 'button',
-          text: 'Hubungkan',
+          text: t('profiles.connect'),
           disabled: busy,
-          title: busy ? 'Putuskan sesi aktif terlebih dahulu' : 'Hubungkan memakai profil ini',
+          title: busy ? t('profiles.disconnectFirst') : t('profiles.connectTitle'),
           onclick: () => openConnectModal(item),
         }),
         el('button', {
           class: 'btn ghost small',
           type: 'button',
-          text: 'Edit',
+          text: t('common.edit'),
           onclick: () => openEditor(item),
         }),
         el('button', {
           class: 'btn ghost small',
           type: 'button',
-          text: 'Hapus',
+          text: t('common.delete'),
           onclick: () => confirmDeleteProfile(item),
         }),
       ];
@@ -1569,46 +1668,53 @@
 
   function confirmDeleteProfile(item) {
     openConfirm({
-      title: 'Hapus Profil',
-      message:
-        'Hapus profil "' +
-        item.profile.name +
-        '"? Password tersimpan untuk profil ini juga akan dihapus. Sesi VPN yang sedang berjalan tidak terpengaruh.',
-      confirmLabel: 'Hapus Profil',
+      titleKey: 'profiles.deleteTitle',
+      messageKey: 'profiles.deleteMessage',
+      params: { name: item.profile.name },
+      confirmLabelKey: 'profiles.deleteConfirm',
       danger: true,
       onConfirm: async () => {
         await invoke('delete_profile', { id: item.profile.id });
         if (state.editorId === item.profile.id) closeEditor();
         await refreshProfiles();
-        toast('success', 'Profil "' + item.profile.name + '" dihapus.');
+        toast('success', t('profiles.deleted', { name: item.profile.name }));
       },
     });
+  }
+
+  function renderEditorTexts(item) {
+    const p = item ? item.profile : null;
+    const hasSaved = Boolean(item && item.has_saved_password);
+
+    $('editor-title').textContent = p ? t('editor.editTitle') : t('editor.addTitle');
+    $('editor-subtitle').textContent = p
+      ? t('editor.subtitleEdit', { name: p.name })
+      : t('editor.subtitleAdd');
+
+    const password = $('pf-password');
+    password.placeholder = hasSaved
+      ? t('editor.passwordSavedPlaceholder')
+      : t('editor.passwordPlaceholder');
+    $('pf-password-hint').textContent = p
+      ? hasSaved
+        ? t('editor.passwordSavedHint')
+        : t('editor.passwordNoSavedHint')
+      : t('editor.passwordHint');
   }
 
   function openEditor(item) {
     state.editorOpen = true;
     state.editorId = item ? item.profile.id : null;
     const p = item ? item.profile : null;
-    const hasSaved = Boolean(item && item.has_saved_password);
 
-    $('editor-title').textContent = p ? 'Edit Profil' : 'Tambah Profil';
-    $('editor-subtitle').textContent = p
-      ? 'Perbarui pengaturan untuk "' + p.name + '". Allowlist halaman internal diatur global di menu Allowlist.'
-      : 'Isi data gateway dan kredensial profil. Allowlist halaman internal diatur global di menu Allowlist.';
+    renderEditorTexts(item);
 
     $('pf-name').value = p ? p.name : '';
     $('pf-protocol').value = p ? p.protocol : 'fortinet';
     $('pf-gateway').value = p ? p.gateway : '';
     $('pf-username').value = p ? p.username : '';
 
-    const password = $('pf-password');
-    password.value = '';
-    password.placeholder = hasSaved ? 'Kosongkan untuk mempertahankan password tersimpan' : 'Masukkan password (opsional)';
-    $('pf-password-hint').textContent = p
-      ? hasSaved
-        ? 'Password tersimpan di Credential Manager. Isi hanya jika ingin mengganti password.'
-        : 'Belum ada password tersimpan. Isi password bila ingin menyimpannya.'
-      : 'Password tidak disimpan di profiles.json; disimpan di Windows Credential Manager.';
+    $('pf-password').value = '';
 
     $('pf-cert').value = p && p.server_cert ? p.server_cert : '';
     $('pf-authgroup').value = p && p.authgroup ? p.authgroup : '';
@@ -1630,18 +1736,22 @@
   }
 
   function renderAllowlistPreview(preview, targetId) {
-    const container = $(targetId || 'global-allowlist-preview');
+    const target = targetId || 'global-allowlist-preview';
+    const container = $(target);
     container.replaceChildren();
     const routes = (preview && preview.routes) || [];
     const domains = (preview && preview.domains) || [];
     const errors = (preview && preview.errors) || [];
+    if (target === 'global-allowlist-preview') {
+      state.allowlistPreview = { routes: routes.slice(), domains: domains.slice(), errors: errors.slice() };
+    }
 
     const summary = el('div', { class: 'preview-stat-row' }, [
-      el('span', { class: 'badge accent', text: routes.length + ' rute' }),
-      el('span', { class: 'badge ok', text: domains.length + ' domain' }),
+      el('span', { class: 'badge accent', text: tn('allowlist.routesBadge', routes.length) }),
+      el('span', { class: 'badge ok', text: tn('allowlist.domainsBadge', domains.length) }),
       errors.length > 0
-        ? el('span', { class: 'badge err', text: errors.length + ' error' })
-        : el('span', { class: 'badge neutral', text: 'valid' }),
+        ? el('span', { class: 'badge err', text: tn('allowlist.errorsBadge', errors.length) })
+        : el('span', { class: 'badge neutral', text: t('allowlist.valid') }),
     ]);
     container.appendChild(summary);
 
@@ -1649,7 +1759,7 @@
       container.appendChild(
         el('div', { class: 'preview-section' }, [
           el('div', { class: 'preview-section-title' }, [
-            el('span', { text: 'Kesalahan' }),
+            el('span', { text: t('allowlist.errors') }),
             el('span', { class: 'badge err', text: String(errors.length) }),
           ]),
           el(
@@ -1663,7 +1773,7 @@
 
     if (routes.length === 0 && domains.length === 0 && errors.length === 0) {
       container.appendChild(
-        el('span', { class: 'chip-empty', text: 'Belum ada entri allowlist. Tambahkan wildcard IPv4 (mis. 10.*), CIDR, IP, atau domain internal.' }),
+        el('span', { class: 'chip-empty', text: t('allowlist.previewEmpty') }),
       );
       return;
     }
@@ -1671,7 +1781,7 @@
     container.appendChild(
       el('div', { class: 'preview-section' }, [
         el('div', { class: 'preview-section-title' }, [
-          el('span', { text: 'Rute IPv4' }),
+          el('span', { text: t('allowlist.routesSection') }),
           el('span', { text: String(routes.length) }),
         ]),
         routes.length > 0
@@ -1680,14 +1790,14 @@
               { class: 'chip-list' },
               routes.map((route) => el('span', { class: 'chip route', text: route })),
             )
-          : el('span', { class: 'chip-empty', text: 'Belum ada rute IPv4.' }),
+          : el('span', { class: 'chip-empty', text: t('allowlist.noRoutes') }),
       ]),
     );
 
     container.appendChild(
       el('div', { class: 'preview-section' }, [
         el('div', { class: 'preview-section-title' }, [
-          el('span', { text: 'Domain / Suffix' }),
+          el('span', { text: t('allowlist.domainsSection') }),
           el('span', { text: String(domains.length) }),
         ]),
         domains.length > 0
@@ -1696,7 +1806,7 @@
               { class: 'chip-list' },
               domains.map((domain) => el('span', { class: 'chip domain', text: domain })),
             )
-          : el('span', { class: 'chip-empty', text: 'Belum ada domain internal.' }),
+          : el('span', { class: 'chip-empty', text: t('allowlist.noDomains') }),
       ]),
     );
   }
@@ -1743,7 +1853,7 @@
       const allowlist = await invoke('get_allowlist');
       state.allowlist = normalizeAllowlist(allowlist);
     } catch (err) {
-      toast('error', 'Gagal memuat allowlist global: ' + errMessage(err));
+      toast('error', t('toast.loadAllowlistFailed', { err: errMessage(err) }));
       return state.allowlist;
     }
     updateAllowlistNavCount();
@@ -1754,19 +1864,22 @@
   async function handleAllowlistReload() {
     const allow = await refreshAllowlist(true);
     renderSessionViews();
-    toast('info', 'Allowlist global dimuat ulang: ' + allow.routes.length + ' rute IPv4, ' + allow.domains.length + ' domain internal.');
+    toast(
+      'info',
+      t('allowlist.reloaded', { routes: allow.routes.length, domains: allow.domains.length }),
+    );
   }
 
   async function handleAllowlistSave() {
     const text = $('global-allowlist').value;
     const preview = await runAllowlistPreviewNow();
     if (preview && preview.errors && preview.errors.length > 0) {
-      toast('error', 'Allowlist belum valid: ' + preview.errors[0]);
+      toast('error', t('allowlist.invalid', { error: preview.errors[0] }));
       $('global-allowlist').focus();
       return;
     }
     const saveButton = $('btn-allowlist-save');
-    setButtonBusy(saveButton, true, 'Menyimpan…');
+    setButtonBusy(saveButton, true, t('allowlist.saving'));
     try {
       const saved = await invoke('set_allowlist', { text: text });
       state.allowlist = normalizeAllowlist(saved);
@@ -1774,16 +1887,15 @@
       renderSessionViews();
       toast(
         'success',
-        'Allowlist global disimpan (' +
-          state.allowlist.routes.length +
-          ' rute IPv4, ' +
-          state.allowlist.domains.length +
-          ' domain internal).',
+        t('allowlist.saved', {
+          routes: state.allowlist.routes.length,
+          domains: state.allowlist.domains.length,
+        }),
       );
     } catch (err) {
       toast('error', errMessage(err));
     } finally {
-      setButtonBusy(saveButton, false, 'Simpan Allowlist');
+      setButtonBusy(saveButton, false, t('allowlist.save'));
     }
   }
 
@@ -1793,7 +1905,7 @@
 
     const mtuRaw = Number.parseInt($('pf-mtu').value, 10);
     if (!Number.isFinite(mtuRaw) || mtuRaw < 576 || mtuRaw > 1500) {
-      toast('error', 'MTU harus berupa angka antara 576 dan 1500.');
+      toast('error', t('editor.mtuError'));
       $('pf-mtu').focus();
       return;
     }
@@ -1818,7 +1930,7 @@
     const wasEditing = Boolean(state.editorId);
 
     state.editorSaving = true;
-    setButtonBusy($('btn-editor-save'), true, 'Menyimpan…');
+    setButtonBusy($('btn-editor-save'), true, t('editor.saving'));
     try {
       await invoke('save_profile', {
         profile: profile,
@@ -1826,14 +1938,14 @@
         save_password: Boolean(savePassword),
       });
       $('pf-password').value = '';
-      toast('success', wasEditing ? 'Profil berhasil diperbarui.' : 'Profil berhasil disimpan.');
+      toast('success', wasEditing ? t('editor.toastUpdated') : t('editor.toastCreated'));
       closeEditor();
       await refreshProfiles();
     } catch (err) {
       toast('error', errMessage(err));
     } finally {
       state.editorSaving = false;
-      setButtonBusy($('btn-editor-save'), false, 'Simpan Profil');
+      setButtonBusy($('btn-editor-save'), false, t('editor.save'));
     }
   }
 
@@ -1860,12 +1972,24 @@
     setImportBulkVisible(false);
   }
 
+  function renderImportFileName() {
+    const label = $('import-file-name');
+    if (!label) return;
+    if (!state.importFile) {
+      label.textContent = t('import.noFile');
+      return;
+    }
+    label.textContent =
+      state.importFile.name + ' (' + state.importFile.size.toLocaleString(localeTag()) + ' byte)';
+  }
+
   function openImportModal() {
     $('import-content').value = '';
     $('import-hint').value = '';
     $('import-export-password').value = '';
     state.importConnection = null;
-    $('import-file-name').textContent = 'Belum ada berkas dipilih.';
+    state.importFile = null;
+    renderImportFileName();
     $('import-file').value = '';
     invalidateImportPreview();
     openModal('modal-import', $('import-content'));
@@ -1880,10 +2004,11 @@
       $('import-content').value = text;
       $('import-hint').value = file.name;
       state.importConnection = null;
-      $('import-file-name').textContent = file.name + ' (' + file.size.toLocaleString('id-ID') + ' byte)';
+      state.importFile = { name: file.name, size: file.size };
+      renderImportFileName();
       invalidateImportPreview();
     } catch (err) {
-      toast('error', 'Gagal membaca berkas: ' + errMessage(err));
+      toast('error', t('import.fileReadFailed', { err: errMessage(err) }));
     } finally {
       input.value = '';
     }
@@ -1909,18 +2034,18 @@
     const warnings = Array.isArray(preview.warnings) ? preview.warnings : [];
 
     const head = el('div', { class: 'import-preview-head' }, [
-      el('h4', { text: 'Pratinjau Profil' }),
+      el('h4', { text: t('import.previewHead') }),
       el('span', { class: 'badge accent', text: formatLabel(preview.format) }),
     ]);
 
     const kv = el('dl', { class: 'kv' }, [
-      ...kvPair('Nama', p.name || '—'),
-      ...kvPair('Protokol', protocolLabel(p.protocol)),
-      ...kvPair('Gateway', p.gateway || '—'),
-      ...kvPair('Username', p.username || '—'),
-      ...kvPair('Pin sertifikat', p.server_cert || '—'),
-      ...kvPair('Auth group', p.authgroup || '—'),
-      ...kvPair('Nonaktifkan DTLS', p.no_dtls ? 'Ya' : 'Tidak'),
+      ...kvPair(t('import.kvName'), p.name || '—'),
+      ...kvPair(t('field.protocol'), protocolLabel(p.protocol)),
+      ...kvPair(t('field.gateway'), p.gateway || '—'),
+      ...kvPair(t('field.username'), p.username || '—'),
+      ...kvPair(t('import.kvCert'), p.server_cert || '—'),
+      ...kvPair(t('profiles.authGroup'), p.authgroup || '—'),
+      ...kvPair(t('import.kvNoDtls'), p.no_dtls ? t('meta.yes') : t('meta.no')),
       ...kvPair('MTU', String(p.mtu)),
     ]);
 
@@ -1929,25 +2054,30 @@
           class: 'password-found',
           text:
             preview.format === 'forticlient-xml'
-              ? 'Password tersimpan berhasil didekripsi dari konfigurasi FortiClient. Password tidak ditampilkan di pratinjau dan hanya disimpan bila opsi di bawah dicentang.'
-              : 'Password ditemukan di konfigurasi. Password tidak ditampilkan di pratinjau dan hanya disimpan bila opsi di bawah dicentang.',
+              ? t('import.passwordFoundXml')
+              : t('import.passwordFound'),
         })
       : el('div', {
           class: 'password-none',
-          text: 'Tidak ada password di konfigurasi. Anda dapat mengisinya lewat Edit Profil atau saat menghubungkan.',
+          text: t('import.passwordNone'),
         });
 
     const sections = [
       head,
-      el('div', { class: 'import-section' }, [el('h5', { text: 'Ringkasan Profil' }), kv]),
-      el('div', { class: 'import-section' }, [el('h5', { text: 'Kredensial' }), passwordBox]),
+      el('div', { class: 'import-section' }, [el('h5', { text: t('import.sectionSummary') }), kv]),
+      el('div', { class: 'import-section' }, [el('h5', { text: t('import.sectionCredentials') }), passwordBox]),
       importAllowSection(
-        'Rute IPv4',
+        t('import.sectionRoutes'),
         p.split_routes,
         'route',
-        'Tidak ada rute dari konfigurasi. Tambahkan lewat menu Allowlist agar halaman internal dapat diakses.',
+        t('import.noRoutesHint'),
       ),
-      importAllowSection('Domain / Suffix Internal', p.internal_domains, 'domain', 'Tidak ada domain internal dari konfigurasi.'),
+      importAllowSection(
+        t('import.sectionDomains'),
+        p.internal_domains,
+        'domain',
+        t('import.noDomainsHint'),
+      ),
     ];
 
     const options = Array.isArray(preview.options) ? preview.options : [];
@@ -1956,7 +2086,10 @@
         'select',
         { id: 'import-connection' },
         options.map((opt) => {
-          const parts = [opt.name || 'Koneksi ' + (Number(opt.index) + 1), opt.gateway || '—'];
+          const parts = [
+            opt.name || t('import.connectionName', { index: Number(opt.index) + 1 }),
+            opt.gateway || '—',
+          ];
           if (opt.username) parts.push(opt.username);
           return el('option', { value: String(opt.index), text: parts.join(' — ') });
         }),
@@ -1968,10 +2101,10 @@
         handleImportPreview(Number(select.value));
       });
       sections.splice(1, 0, el('div', { class: 'field' }, [
-        el('label', { for: 'import-connection', text: 'Koneksi VPN dalam berkas (' + options.length + ')' }),
+        el('label', { for: 'import-connection', text: t('import.connectionSelect', { count: options.length }) }),
         select,
       ]));
-      setImportBulkVisible(true, 'Impor Semua Koneksi (' + options.length + ')');
+      setImportBulkVisible(true, t('import.saveAllCount', { count: options.length }));
       $('btn-import-save-all').disabled = false;
     } else {
       setImportBulkVisible(false);
@@ -1980,7 +2113,7 @@
     if (warnings.length > 0) {
       sections.push(
         el('div', { class: 'import-section' }, [
-          el('h5', { text: 'Peringatan (' + warnings.length + ')' }),
+          el('h5', { text: t('import.warningsTitle', { count: warnings.length }) }),
           el('ul', { class: 'warning-list' }, warnings.map((warning) => el('li', { text: warning }))),
         ]),
       );
@@ -1995,7 +2128,7 @@
             checked: Boolean(preview.has_password),
             disabled: !preview.has_password,
           }),
-          el('span', { text: 'Simpan password dari konfigurasi ke Windows Credential Manager' }),
+          el('span', { text: t('import.savePasswordCheckbox') }),
         ]),
       ]),
     );
@@ -2013,7 +2146,7 @@
   async function handleImportPreview(connectionIndex) {
     const content = $('import-content').value;
     if (!content.trim()) {
-      toast('warning', 'Tempel isi konfigurasi atau pilih berkas terlebih dahulu.');
+      toast('warning', t('import.emptyContent'));
       $('import-content').focus();
       return;
     }
@@ -2035,7 +2168,7 @@
     if (selectedIndex !== null) {
       args.connection = selectedIndex;
     }
-    setButtonBusy($('btn-import-preview'), true, 'Memproses…');
+    setButtonBusy($('btn-import-preview'), true, t('import.processing'));
     try {
       const preview = await invoke('preview_import', args);
       state.importPreview = preview;
@@ -2052,7 +2185,7 @@
       $('btn-import-save').disabled = true;
       setImportBulkVisible(false);
     } finally {
-      setButtonBusy($('btn-import-preview'), false, 'Pratinjau');
+      setButtonBusy($('btn-import-preview'), false, t('import.preview'));
     }
   }
 
@@ -2064,7 +2197,7 @@
     const exportPassword = $('import-export-password').value;
     const key = importInputKey(content, hintValue, exportPassword);
     if (!state.importPreview || state.importPreviewKey !== key) {
-      toast('warning', 'Klik "Pratinjau" terlebih dahulu sebelum menyimpan profil.');
+      toast('warning', t('import.previewFirst'));
       return;
     }
     const saveBox = $('import-save-password');
@@ -2077,7 +2210,7 @@
     const bulkButton = $('btn-import-save-all');
     state.importSaving = true;
     bulkButton.disabled = true;
-    setButtonBusy(saveButton, true, 'Menyimpan…');
+    setButtonBusy(saveButton, true, t('editor.saving'));
     try {
       const result = await invoke('import_profile', {
         content: content,
@@ -2091,22 +2224,20 @@
       switchTab('profiles');
       await refreshAllowlist(true);
       await refreshProfiles();
-      let message = 'Profil "' + result.item.profile.name + '" diimpor (' + formatLabel(result.format) + ').';
-      if (result.has_password_imported) message += ' Password tersimpan di Credential Manager.';
+      let message = t('import.importedOne', {
+        name: result.item.profile.name,
+        format: formatLabel(result.format),
+      });
+      if (result.has_password_imported) message += t('import.passwordSavedSuffix');
       toast('success', message);
       if (Array.isArray(result.warnings) && result.warnings.length > 0) {
-        toast(
-          'warning',
-          'Impor selesai dengan ' +
-            result.warnings.length +
-            ' peringatan. Buka menu Allowlist untuk meninjau allowlist global dan Edit Profil untuk pengaturan.',
-        );
+        toast('warning', t('import.finishedWarnings', { count: result.warnings.length }));
       }
     } catch (err) {
       toast('error', errMessage(err));
     } finally {
       state.importSaving = false;
-      setButtonBusy(saveButton, false, 'Simpan Profil');
+      setButtonBusy(saveButton, false, t('import.saveProfile'));
       const currentKey = importInputKey(
         $('import-content').value,
         $('import-hint').value.trim(),
@@ -2126,7 +2257,7 @@
     const exportPassword = $('import-export-password').value;
     const key = importInputKey(content, hintValue, exportPassword);
     if (!state.importPreview || state.importPreviewKey !== key) {
-      toast('warning', 'Klik "Pratinjau" terlebih dahulu sebelum mengimpor semua koneksi.');
+      toast('warning', t('import.previewFirstAll'));
       return;
     }
     const saveBox = $('import-save-password');
@@ -2135,7 +2266,7 @@
     const saveButton = $('btn-import-save');
     state.importSaving = true;
     saveButton.disabled = true;
-    setButtonBusy(bulkButton, true, 'Mengimpor…');
+    setButtonBusy(bulkButton, true, t('import.importing'));
     try {
       const result = await invoke('import_all', {
         content: content,
@@ -2148,22 +2279,24 @@
       switchTab('profiles');
       await refreshAllowlist(true);
       await refreshProfiles();
-      let message =
-        result.items.length + ' koneksi diimpor (' + formatLabel(result.format) + ').';
+      let message = t('import.importedAll', {
+        count: result.items.length,
+        format: formatLabel(result.format),
+      });
       if (result.passwords_imported > 0) {
-        message += ' ' + result.passwords_imported + ' password tersimpan di Credential Manager.';
+        message += t('import.passwordsSavedBulk', { count: result.passwords_imported });
       }
       toast('success', message);
       const warnings = Array.isArray(result.warnings) ? result.warnings : [];
       for (const warning of warnings.slice(0, 2)) toast('warning', warning);
       if (warnings.length > 2) {
-        toast('warning', 'Masih ada ' + (warnings.length - 2) + ' peringatan lain saat impor.');
+        toast('warning', t('import.moreWarnings', { count: warnings.length - 2 }));
       }
     } catch (err) {
       toast('error', errMessage(err));
     } finally {
       state.importSaving = false;
-      setButtonBusy(bulkButton, false, 'Impor Semua Koneksi');
+      setButtonBusy(bulkButton, false, t('import.saveAll'));
       const currentKey = importInputKey(
         $('import-content').value,
         $('import-hint').value.trim(),
@@ -2200,8 +2333,8 @@
     if (entries.length === 0) {
       const message =
         state.logs.length === 0
-          ? 'Belum ada log. Log openconnect dan pesan aplikasi akan muncul di sini.'
-          : 'Tidak ada log untuk stream "' + state.logFilter + '".';
+          ? t('logs.empty')
+          : t('logs.emptyFilter', { filter: state.logFilter });
       consoleEl.replaceChildren(el('div', { class: 'log-empty', text: message }));
       return;
     }
@@ -2239,7 +2372,7 @@
       updateNavLogDot();
       renderLogs();
     } catch (err) {
-      toast('error', 'Gagal memuat log: ' + errMessage(err));
+      toast('error', t('toast.loadLogsFailed', { err: errMessage(err) }));
     }
   }
 
@@ -2251,7 +2384,7 @@
       updateNavLogDot();
       renderLogs();
     } catch (err) {
-      toast('error', 'Gagal membersihkan log: ' + errMessage(err));
+      toast('error', t('toast.clearLogsFailed', { err: errMessage(err) }));
     }
   }
 
@@ -2269,6 +2402,14 @@
     // Navigasi tab
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.addEventListener('click', () => switchTab(btn.dataset.tab));
+    });
+
+    // Pemilih bahasa
+    document.querySelectorAll('#lang-switch .seg').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const lang = btn.dataset.lang;
+        if (lang && lang !== state.lang) applyLanguage(lang);
+      });
     });
 
     // Dasbor
@@ -2396,6 +2537,57 @@
     appendLog(entry);
   }
 
+  function renderDynamicViews() {
+    renderAppInfo();
+    renderUpdateUI();
+    renderProfileSelect();
+    renderProfiles();
+    renderStatus();
+    renderAllowlistPreview(state.allowlistPreview || normalizeAllowlist(state.allowlist));
+    updateAllowlistNavCount();
+    renderLogs();
+    updateNavLogDot();
+    syncPromptModal();
+    $('nav-profile-count').textContent = String(state.profiles.length);
+  }
+
+  function applyLanguage(lang) {
+    if (lang && I18N) I18N.setLanguage(lang);
+    state.lang = currentLang();
+    document.documentElement.lang = state.lang;
+    updateLanguageSwitch();
+    applyStaticTranslations();
+    renderDynamicViews();
+
+    if (state.confirmOptions) renderConfirm();
+    if (isModalOpen('modal-connect')) {
+      renderConnectModalTexts();
+      if (state.connectBusy) {
+        setButtonBusy($('connect-submit'), true, t('connect.preparing'));
+        setConnectProgress(true, t('connect.preflight'));
+      }
+    }
+    if (state.editorOpen) {
+      const item = state.profiles.find((entry) => entry.profile.id === state.editorId) || null;
+      renderEditorTexts(item);
+    }
+    if (isModalOpen('modal-import')) {
+      renderImportFileName();
+      if (state.importPreview) {
+        const currentBox = $('import-save-password');
+        const wasChecked =
+          currentBox && !currentBox.disabled ? currentBox.checked : null;
+        renderImportPreview(state.importPreview);
+        const nextBox = $('import-save-password');
+        if (nextBox && wasChecked !== null && !nextBox.disabled) nextBox.checked = wasChecked;
+      }
+    }
+    if (state.status && state.status.prompt && isModalOpen('modal-prompt')) {
+      applyPromptTexts(state.status.prompt);
+      if (state.promptBusy) setButtonBusy($('prompt-submit'), true, t('prompt.sending'));
+    }
+  }
+
   function renderAll() {
     renderAppInfo();
     renderUpdateUI();
@@ -2410,6 +2602,9 @@
   }
 
   async function init() {
+    document.documentElement.lang = state.lang;
+    updateLanguageSwitch();
+    applyStaticTranslations();
     bindEvents();
 
     if (!tauri || !tauri.core || !tauri.event) {
@@ -2423,7 +2618,7 @@
       await tauri.event.listen('vpn-log', (event) => onLogEvent(event.payload));
       await tauri.event.listen('update-progress', (event) => onUpdateProgressEvent(event.payload));
     } catch (err) {
-      toast('error', 'Gagal mendaftarkan listener event: ' + errMessage(err));
+      toast('error', t('toast.listenFailed', { err: errMessage(err) }));
     }
 
     try {
@@ -2464,7 +2659,7 @@
       pendingLogs.length = 0;
       pendingStatus = null;
       renderAll();
-      toast('error', 'Gagal memuat data awal: ' + errMessage(err));
+      toast('error', t('toast.loadInitialFailed', { err: errMessage(err) }));
     }
     maybeShowElevationPrompt();
     if (tauri) checkForUpdate({ silent: true });

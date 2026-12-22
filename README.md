@@ -1,60 +1,63 @@
 # SplitForti
 
-Aplikasi desktop Windows untuk mengelola VPN **OpenConnect** dengan **split tunnel** yang terkendali. Hanya halaman internal yang Anda daftarkan di **allowlist global** (wildcard IPv4 seperti `10.*`, domain/wildcard domain seperti `*.domain.com`, URL, IP, atau CIDR) yang diarahkan lewat VPN; sisa trafik internet tetap memakai koneksi biasa. Konfigurasi **openfortivpn**, **OpenConnect**, dan ekspor XML **FortiClient** (satu atau semua koneksi SSL-VPN) dapat diimpor dan dikonversi otomatis.
+**English** | [Bahasa Indonesia](README.id.md)
 
-Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build Node.js.
+A Windows desktop application for managing **OpenConnect** VPNs with a controlled **split tunnel**. Only the internal pages you list in the **global allowlist** (IPv4 wildcards such as `10.*`, domains/domain wildcards such as `*.domain.com`, URLs, IPs, or CIDRs) are routed through the VPN; all other internet traffic keeps using your regular connection. **openfortivpn**, **OpenConnect**, and **FortiClient** XML exports (single or all SSL-VPN connections) can be imported and converted automatically.
 
-## Fitur utama
+Built with **Rust + Tauri v2** and a local web interface with no Node.js build step.
 
-- **Allowlist global** (berlaku untuk semua profil) dalam bentuk wildcard IPv4 (`10.*`, `192.168.*`, `10.1.2.*`), CIDR (`10.0.0.0/8`), IP (`10.1.2.3`), URL (`https://intranet.example.co.id/halaman`), domain (`gitlab.example.co.id`), atau suffix domain (`.example.co.id` / `*.domain.com`). Pola wildcard IPv4 dinormalisasi menjadi CIDR.
-- **Split tunnel IPv4**: rute hanya untuk IP/CIDR terdaftar; domain diarahkan memakai **Windows NRPT** ke DNS internal yang diberikan VPN, lalu DNS server itu otomatis diberi rute `/32` lewat VPN.
-- **Import otomatis** konfigurasi/CLI `openfortivpn`, `openconnect`, dan ekspor XML `FortiClient` (termasuk dekripsi nilai `EncX` dengan password ekspor serta konversi fingerprint sertifikat SHA-256 hex ke `pin-sha256:`). Ekspor XML FortiClient dengan beberapa koneksi SSL-VPN dapat diimpor sekaligus lewat **Impor Semua Koneksi**.
-- **Autentikasi interaktif**: password dikirim lewat `stdin`, prompt OTP/2FA/challenge ditangkap dari output `openconnect` dan ditampilkan sebagai dialog.
-- **Password aman** di Windows Credential Manager (lewat crate `keyring`); password/OTP tidak pernah ditulis ke profil JSON atau log.
-- **Profil tersimpan** di `%APPDATA%\SplitForti\profiles.json`, dengan penulisan atomik.
-- **Sidecar OpenConnect terbundel di dalam executable** (OpenConnect 9.21 + DLL + `wintun.dll` + `vpnc-script-win.js` + `splitforti-script.js`), tanpa FortiClient dan tanpa WSL. Saat pertama dijalankan, arsip resource bawaan diekstrak otomatis ke `%LOCALAPPDATA%\SplitForti\resources\<versi>` sehingga distribusi portabel cukup satu berkas `splitforti.exe`.
-- **System tray**, modal OTP, menu **Allowlist** global dengan pratinjau, konsol log, dan status koneksi real-time.
-- **Keterangan langkah koneksi**: saat menghubungkan, modal menampilkan progres preflight (langkah 1/6) dan dasbor menampilkan panel enam langkah nyata (Menyiapkan koneksi, Menjalankan OpenConnect, Autentikasi & verifikasi, Membentuk terowongan, Menerapkan rute & DNS, Sesi siap) beserta detail tahap dari backend. Setelah koneksi dibatalkan/diputus, profil lain dapat langsung dihubungkan tanpa restart dan tombol modal kembali siap.
-- **Pembaruan otomatis bertanda tangan** lewat manifest `latest.json` resmi Tauri updater di rilis GitHub, dengan dukungan dua mode distribusi: **installer NSIS** (`SplitForti_<versi>_x64-setup.exe`) dan **portabel satu berkas** (`splitforti.exe`). Periksa versi dari tombol **Periksa Pembaruan** di sidebar, lihat catatan rilis, unduh dengan bilah progres, lalu pasang dan jalankan ulang. Tanda tangan minisign dan versi yang ditandatangani diverifikasi sebelum berkas dipasang; pemasangan ditolak saat VPN terhubung.
-- **UAC**: executable dibuka dengan manifest `asInvoker`; saat aplikasi dibuka muncul dialog konfirmasi **Jalankan sebagai Administrator?**. Bila dipilih, aplikasi dijalankan ulang lewat UAC (`runas`) agar dapat membuat adapter Wintun, rute, dan aturan NRPT. Anda juga dapat lanjut tanpa Administrator untuk mengelola profil/allowlist.
+## Key features
 
-## Mulai cepat
+- **Bilingual interface** in English and Indonesian. Switch using the **EN/ID** buttons in the sidebar; the choice is saved and restored on the next launch. When no preference is saved, the app uses Indonesian if the browser/Windows language is Indonesian and English otherwise.
+- **Global allowlist** (shared by all profiles) supporting IPv4 wildcards (`10.*`, `192.168.*`, `10.1.2.*`), CIDRs (`10.0.0.0/8`), IPs (`10.1.2.3`), URLs (`https://intranet.example.co.id/page`), domains (`gitlab.example.co.id`), or domain suffixes (`.example.co.id` / `*.domain.com`). IPv4 wildcard patterns are normalized to CIDRs.
+- **IPv4 split tunnel**: routes are created only for listed IPs/CIDRs; domains are routed using **Windows NRPT** to the VPN-provided internal DNS, and that DNS server is automatically given a `/32` route through the VPN.
+- **Automatic import** of `openfortivpn` config/CLI, `openconnect` config/CLI, and `FortiClient` XML exports (including decrypting `EncX` values with an export password and converting 64-character SHA-256 hex certificate fingerprints to `pin-sha256:`). FortiClient XML exports with multiple SSL-VPN connections can be imported together via **Import All Connections**.
+- **Interactive authentication**: passwords are sent over `stdin`; OTP/2FA/challenge prompts are captured from `openconnect` output and shown in a dialog.
+- **Secure passwords** stored in Windows Credential Manager (via the `keyring` crate); passwords/OTPs are never written to the profile JSON or logs.
+- **Saved profiles** in `%APPDATA%\SplitForti\profiles.json`, with atomic writes.
+- **Embedded OpenConnect sidecar** (OpenConnect 9.21 + DLLs + `wintun.dll` + `vpnc-script-win.js` + `splitforti-script.js`), with no FortiClient and no WSL required. On first launch, the embedded resource archive is extracted to `%LOCALAPPDATA%\SplitForti\resources\<version>`, so the portable distribution is just a single `splitforti.exe` file.
+- **System tray**, OTP modal, global **Allowlist** menu with live preview, console log, and real-time connection status.
+- **Connection step details**: while connecting, the modal shows preflight progress (step 1/6) and the dashboard shows a panel with six real steps (Preparing connection, Starting OpenConnect, Authentication & verification, Establishing tunnel, Applying routes & DNS, Session ready) along with backend stage details. After a connection is cancelled/disconnected, another profile can be connected immediately without restarting and the modal button returns to its idle state.
+- **Signed automatic updates** through the official Tauri updater `latest.json` manifest on GitHub Releases, supporting two distribution modes: **NSIS installer** (`SplitForti_<version>_x64-setup.exe`) and **single-file portable** (`splitforti.exe`). Check the version from the **Check for Updates** button in the sidebar, read release notes, download with a progress bar, then install and relaunch. The minisign signature and signed version are verified before the file is installed; installation is refused while the VPN is connected.
+- **UAC**: the executable is built with an `asInvoker` manifest; on launch, a confirmation dialog appears asking **Run as Administrator?**. If chosen, the app relaunches through UAC (`runas`) so it can create the Wintun adapter, routes, and NRPT rules. You can also continue without Administrator to manage profiles/allowlist.
 
-Prasyarat untuk membangun dari source:
+## Quick start
+
+Prerequisites for building from source:
 
 - Windows 10/11 x64
 - Rust stable (`x86_64-pc-windows-msvc`)
 - Visual Studio 2022 Build Tools (C++ workload)
-- WebView2 Runtime (sudah tersedia di Windows 11)
-- (opsional) Tauri CLI v2 untuk membuat installer: `cargo install tauri-cli --version "^2" --locked`
+- WebView2 Runtime (already available on Windows 11)
+- (optional) Tauri CLI v2 to create an installer: `cargo install tauri-cli --version "^2" --locked`
 
 ```powershell
-# jalankan dalam mode pengembangan (konfirmasi Administrator muncul di aplikasi)
+# run in development mode (Administrator confirmation appears inside the app)
 cargo run --manifest-path src-tauri/Cargo.toml
 
-# atau membuat installer NSIS
+# or build the NSIS installer
 cargo install tauri-cli --version "^2" --locked
 cargo tauri build
 ```
 
-Menjalankan pengujian:
+Running tests:
 
 ```powershell
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Membuat executable portabel satu berkas (tanpa Tauri CLI):
+Building a single-file portable executable (without Tauri CLI):
 
 ```powershell
 cargo build --release --manifest-path src-tauri/Cargo.toml
 ```
 
-Hasilnya `src-tauri/target/release/splitforti.exe` sudah memuat resource OpenConnect, DLL, `wintun.dll`, dan skrip. Salin satu berkas itu ke folder mana pun; saat pertama dijalankan resource diekstrak ke `%LOCALAPPDATA%\SplitForti\resources\<versi>`. `SPLITFORTI_RESOURCES` dan folder `resources\` di samping executable tetap dapat dipakai sebagai override manual.
+The result, `src-tauri/target/release/splitforti.exe`, already embeds the OpenConnect resources, DLLs, `wintun.dll`, and scripts. Copy that single file anywhere; on first launch the resources are extracted to `%LOCALAPPDATA%\SplitForti\resources\<version>`. `SPLITFORTI_RESOURCES` and a `resources\` folder next to the executable still work as manual overrides.
 
-Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/` (installer juga hanya menyalin executable karena resource sudah tertanam). Jalankan aplikasi hasil build, klik **Jalankan sebagai Administrator** pada dialog konfirmasi saat aplikasi dibuka lalu setujui prompt UAC (atau pilih **Lanjut Tanpa Administrator** untuk sekadar mengelola profil/allowlist), lalu:
+Building the installer produces files in `src-tauri/target/release/bundle/nsis/` (the installer also just copies the executable because the resources are already embedded). Launch the built app, click **Run as Administrator** in the confirmation dialog shown on startup and approve the UAC prompt (or choose **Continue Without Administrator** to only manage profiles/allowlist), then:
 
-1. Klik **Impor Konfigurasi** dan pilih berkas konfigurasi `openfortivpn`/`openconnect` atau ekspor XML `FortiClient`, atau klik **Baru**. Untuk XML FortiClient multi-koneksi, klik **Pratinjau** lalu **Impor Semua Koneksi (N)**.
-2. Buka menu **Allowlist** dan isi daftar halaman internal global (satu entri per baris), misalnya:
+1. Click **Import Configuration** and choose an `openfortivpn`/`openconnect` configuration file or a `FortiClient` XML export, or click **Add Profile**. For multi-connection FortiClient XML files, click **Preview** then **Import All Connections (N)**.
+2. Open the **Allowlist** tab and fill in the global internal pages list (one entry per line), for example:
 
    ```text
    10.*
@@ -63,100 +66,101 @@ Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/` (
    gitlab.pln.co.id
    ```
 
-3. Simpan allowlist, simpan profil, isi password (centang simpan ke Credential Manager bila perlu).
-4. Klik **Hubungkan**. Tombol menampilkan **Menyiapkan…** dengan progres langkah 1/6, lalu dasbor menampilkan panel langkah nyata selama **Menghubungkan** hingga **Sesi siap**. Jika server meminta OTP, masukkan kode pada dialog yang muncul.
-5. Klik **Putuskan** untuk menghentikan VPN dan membersihkan aturan NRPT. Anda dapat langsung menghubungkan profil lain setelah status kembali **Terputus**.
+3. Save the allowlist, save the profile, and enter the password (check the option to save it to Credential Manager if needed).
+4. Click **Connect VPN** (or **Connect** on a profile card). The button shows **Preparing...** with step 1/6 progress, then the dashboard shows the live step panel while connecting until **Session ready**. If the server requests an OTP, enter the code in the dialog that appears.
+5. Click **Disconnect VPN** to stop the VPN and clean up NRPT rules. You can immediately connect another profile once the status returns to **Disconnected**.
 
-## Pembaruan aplikasi dan rilis
+## Application updates and releases
 
-SplitForti memeriksa pembaruan dari manifest statis Tauri updater:
+SplitForti checks for updates from the static Tauri updater manifest:
 
 ```text
 https://github.com/H-navi/split-forti/releases/latest/download/latest.json
 ```
 
-Manifest memuat dua target:
+The manifest contains two targets:
 
-| Target | Berkas | Dipakai oleh |
+| Target | File | Used by |
 | --- | --- | --- |
-| `windows-x86_64` | `SplitForti_<versi>_x64-setup.exe` | Aplikasi yang dipasang lewat installer NSIS (terdeteksi dari adanya `uninstall.exe` di folder aplikasi). Plugin menjalankan installer pasif `/passive /UPDATE` lalu NSIS menjalankan ulang aplikasi. |
-| `windows-x86_64-portable` | `splitforti.exe` | Aplikasi portabel satu berkas. Executable baru ditulis ke `.SplitForti-<versi>-update.exe` di folder yang sama, lalu pembantu PowerShell menunggu proses lama berhenti, mengganti `splitforti.exe`, dan menjalankan ulang aplikasi. Folder executable harus dapat ditulis. |
+| `windows-x86_64` | `SplitForti_<version>_x64-setup.exe` | Apps installed via the NSIS installer (detected by the presence of `uninstall.exe` in the app folder). The plugin runs the passive installer `/passive /UPDATE`, then NSIS relaunches the app. |
+| `windows-x86_64-portable` | `splitforti.exe` | Single-file portable apps. The new executable is written to `.SplitForti-<version>-update.exe` in the same folder, then a PowerShell helper waits for the old process to exit, replaces `splitforti.exe`, and relaunches the app. The executable folder must be writable. |
 
-Setiap artefak ditandatangani minisign dengan kunci privat updater proyek. Kunci publiknya tertanam di `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`); kunci privat **tidak boleh** di-commit dan tersimpan lokal di `%USERPROFILE%\.tauri\splitforti.key`. Konfigurasi memakai `requireSignedVersion: true` sehingga komentar tepercaya berisi `version:<versi>` harus cocok dengan `version` di `latest.json`; manifest palsu tidak dapat memasangkan versi lebih tinggi dengan artefak lama.
+Every artifact is signed with minisign using the project's updater private key. The public key is embedded in `src-tauri/tauri.conf.json` (`plugins.updater.pubkey`); the private key **must not** be committed and is stored locally at `%USERPROFILE%\.tauri\splitforti.key`. The configuration uses `requireSignedVersion: true`, so the trusted comment containing `version:<version>` must match the `version` in `latest.json`; a forged manifest cannot pair a higher version with an old artifact.
 
-### Membuat aset rilis
+### Building release assets
 
-Naikkan versi yang sama di `src-tauri/Cargo.toml` dan `src-tauri/tauri.conf.json` (mis. `0.2.0`), commit, lalu jalankan skrip rilis:
+Bump the same version in `src-tauri/Cargo.toml` and `src-tauri/tauri.conf.json` (e.g. `0.2.0`), commit, then run the release script:
 
 ```powershell
-# kunci ada di %USERPROFILE%\.tauri\splitforti.key dan berpassword kosong
-powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Notes "Perbaikan koneksi dan fitur baru."
+# key is at %USERPROFILE%\.tauri\splitforti.key with an empty password
+powershell -ExecutionPolicy Bypass -File scripts\build-release.ps1 -Notes "Connection fixes and new features."
 ```
 
-Skrip membangun installer NSIS (dengan `.sig` otomatis dari `createUpdaterArtifacts: true`) dan executable portabel, menandatangani ulang keduanya dengan `--app-version`, lalu menulis manifest ke `src-tauri/target/release/release-assets/`:
+The script builds the NSIS installer (with automatic `.sig` from `createUpdaterArtifacts: true`) and the portable executable, signs both again with `--app-version`, then writes the manifest to `src-tauri/target/release/release-assets/`:
 
 ```text
 latest.json
 splitforti.exe + splitforti.exe.sig
-SplitForti_<versi>_x64-setup.exe + SplitForti_<versi>_x64-setup.exe.sig
+SplitForti_<version>_x64-setup.exe + SplitForti_<version>_x64-setup.exe.sig
 ```
 
-Bila kunci privat berpassword atau berada di lokasi lain, gunakan `-KeyPath` dan `-KeyPassword` (atau env `TAURI_SIGNING_PRIVATE_KEY_PATH`/`TAURI_SIGNING_PRIVATE_KEY` dan `TAURI_SIGNING_PRIVATE_KEY_PASSWORD`). Untuk kunci baru:
+If the private key has a password or is stored elsewhere, use `-KeyPath` and `-KeyPassword` (or the `TAURI_SIGNING_PRIVATE_KEY_PATH`/`TAURI_SIGNING_PRIVATE_KEY` and `TAURI_SIGNING_PRIVATE_KEY_PASSWORD` env vars). For a new key:
 
 ```powershell
 cargo tauri signer generate -w "$env:USERPROFILE\.tauri\splitforti.key" --ci -p ""
-# salin isi .key.pub ke plugins.updater.pubkey di src-tauri/tauri.conf.json
+# copy the contents of .key.pub into plugins.updater.pubkey in src-tauri/tauri.conf.json
 ```
 
-Buat rilis GitHub dengan tag `v<versi>` (bukan prarilis/draf) dan unggah **semua** berkas di `release-assets/`:
+Create a GitHub release with tag `v<version>` (not a prerelease/draft) and upload **all** files in `release-assets/`:
 
 ```powershell
-gh release create v0.2.0 src-tauri\target\release\release-assets\* --title "SplitForti v0.2.0" --notes-file catatan-rilis.md
+gh release create v0.2.0 src-tauri\target\release\release-assets\* --title "SplitForti v0.2.0" --notes-file release-notes.md
 ```
 
-Pastikan `latest.json` ikut terunggah karena endpoint `releases/latest/download/latest.json` hanya ditemukan pada rilis terbaru yang bukan prarilis. Bila kunci privat hilang, aplikasi yang sudah terpasang tidak dapat menerima pembaruan bertanda tangan dari kunci baru sampai pengguna memasang ulang versi yang memuat `pubkey` baru.
+Make sure `latest.json` is uploaded too, because the `releases/latest/download/latest.json` endpoint is only found on the latest non-prerelease release. If the private key is lost, already-installed apps cannot receive signed updates from a new key until users reinstall a version containing the new `pubkey`.
 
-Catatan: build pengembangan (`cargo run`/debug) boleh memeriksa pembaruan, tetapi menolak pemasangan. Pemasangan juga menolak bila VPN tidak dalam keadaan **Terputus**.
+Note: development builds (`cargo run`/debug) may check for updates but refuse installation. Installation is also refused when the VPN is not **Disconnected**.
 
-## Format yang didukung saat impor
+## Supported import formats
 
-| Sumber | Contoh kunci/opsi | Catatan konversi |
+| Source | Example keys/options | Conversion notes |
 | --- | --- | --- |
-| openfortivpn config | `host`, `port`, `username`, `realm`, `password`, `trusted-cert`, `set-routes`, `set-dns` | `trusted-cert` hex 64 karakter → `pin-sha256:<base64>`; `no-routes`/`set-routes=0` tidak menambah rute default; tanpa `set-routes=0` dan tanpa allowlist, ditambahkan `0.0.0.0/0` agar perilaku full-tunnel asal tetap terjaga. |
-| openfortivpn CLI | `openfortivpn vpn.example.com:10443 -u alice --trusted-cert ...` | Opsi utama dipetakan; `-c` tidak dibaca otomatis. |
-| OpenConnect config | `protocol`, `server`, `user`, `servercert`, `authgroup`, `mtu`, `no-dtls` | `script`/`interface` diganti oleh engine SplitForti. |
-| OpenConnect CLI | `openconnect --protocol=fortinet --no-dtls --servercert=pin-sha256:... --user=... vpn.example.com:10443` | Mendukung `--opsi=nilai`, `--opsi nilai`, dan `-u`. |
-| FortiClient XML export | `<forticlient_configuration ...>` dengan `<server>`, `<username>EncX ...</username>`, `<preferred_dtls_tunnel>`, `Sslvpn\Tunnels\...` | Isi **Password ekspor FortiClient** untuk mendekripsi `EncX` (AES-128-CTR + PBKDF2-HMAC-SHA1, username UTF-8 dan password tersimpan UTF-16LE). Bila berkas memuat beberapa koneksi SSL-VPN, pilih satu koneksi untuk **Simpan Profil**, atau klik **Impor Semua Koneksi (N)** untuk mengimpor seluruh koneksi SSL-VPN yang valid sekaligus; koneksi IPsec dan gateway tidak valid dilewati dengan peringatan. Tambahkan halaman internal di menu **Allowlist**. |
+| openfortivpn config | `host`, `port`, `username`, `realm`, `password`, `trusted-cert`, `set-routes`, `set-dns` | 64-character hex `trusted-cert` → `pin-sha256:<base64>`; `no-routes`/`set-routes=0` does not add the default route; without `set-routes=0` and without an allowlist, `0.0.0.0/0` is added to preserve the original full-tunnel behavior. |
+| openfortivpn CLI | `openfortivpn vpn.example.com:10443 -u alice --trusted-cert ...` | Main options are mapped; `-c` is not read automatically. |
+| OpenConnect config | `protocol`, `server`, `user`, `servercert`, `authgroup`, `mtu`, `no-dtls` | `script`/`interface` are replaced by the SplitForti engine. |
+| OpenConnect CLI | `openconnect --protocol=fortinet --no-dtls --servercert=pin-sha256:... --user=... vpn.example.com:10443` | Supports `--option=value`, `--option value`, and `-u`. |
+| FortiClient XML export | `<forticlient_configuration ...>` with `<server>`, `<username>EncX ...</username>`, `<preferred_dtls_tunnel>`, `Sslvpn\Tunnels\...` | Fill in the **FortiClient export password** to decrypt `EncX` (AES-128-CTR + PBKDF2-HMAC-SHA1, UTF-8 username and UTF-16LE stored password). If the file contains multiple SSL-VPN connections, choose one connection for **Save Profile**, or click **Import All Connections (N)** to import all valid SSL-VPN connections at once; IPsec connections and invalid gateways are skipped with warnings. Add internal pages under the **Allowlist** tab. |
 
-Kunci allowlist opsional juga dikenali saat impor: `routes` / `split-routes` / `subnets` / `allowlist` untuk IP/CIDR dan `internal-domains` / `domains` / `split-dns` / `search-domains` untuk domain. Entri allowlist hasil impor digabung ke allowlist global (tanpa duplikat).
+Optional allowlist keys are also recognized during import: `routes` / `split-routes` / `subnets` / `allowlist` for IPs/CIDRs and `internal-domains` / `domains` / `split-dns` / `search-domains` for domains. Imported allowlist entries are merged into the global allowlist (without duplicates).
 
-## Struktur proyek
+## Project structure
 
 ```text
 .
-├── README.md                     # ikhtisar dan mulai cepat
-└── scripts/
-│   └── build-release.ps1         # build installer + portabel, tanda tangan, latest.json
+├── README.md                     # overview and quick start (English)
+├── README.id.md                  # overview and quick start (Bahasa Indonesia)
+├── scripts/
+│   └── build-release.ps1         # build installer + portable, sign, write latest.json
 ├── src-tauri/
-    ├── Cargo.toml
-    ├── build.rs
-    ├── app.manifest              # asInvoker; elevasi lewat konfirmasi saat dibuka
-    ├── tauri.conf.json
-    ├── capabilities/default.json
-    ├── icons/
-    ├── resources/
-    │   ├── openconnect/          # openconnect.exe, DLL, wintun.dll, vpnc-script-win.js
-    │   └── scripts/              # splitforti-script.js (wrapper split tunnel)
-    ├── src/                      # backend Rust (termasuk update.rs)
-    └── tests/fixtures/           # fixture pengujian skrip
-└── ui/                           # frontend statis (HTML/CSS/JS)
+│   ├── Cargo.toml
+│   ├── build.rs
+│   ├── app.manifest              # asInvoker; elevated via launch confirmation
+│   ├── tauri.conf.json
+│   ├── capabilities/default.json
+│   ├── icons/
+│   ├── resources/
+│   │   ├── openconnect/          # openconnect.exe, DLLs, wintun.dll, vpnc-script-win.js
+│   │   └── scripts/              # splitforti-script.js (split-tunnel wrapper)
+│   ├── src/                      # Rust backend (including update.rs)
+│   └── tests/fixtures/           # script test fixtures
+└── ui/                           # static frontend (HTML/CSS/JS; i18n.js for English/Indonesian)
 ```
 
-## Keamanan dan batasan
+## Security and limitations
 
-- Aplikasi menanyakan konfirmasi Administrator saat dibuka; tanpa hak Administrator, koneksi VPN ditolak oleh preflight (elevasi diperiksa sebelum menghubungkan).
-- Hanya IPv4 yang didukung untuk rute split dan DNS internal. IPv6 dari server dinonaktifkan pada adapter VPN agar tidak mengambil alih default route.
-- Server certificate pin sangat disarankan. Tanpa pin, `openconnect` memakai validasi CA sistem.
-- Domain internal membutuhkan DNS internal yang dikirim server VPN. Jika server tidak mengirim DNS dan tidak ada IP/CIDR, koneksi dianggap gagal (tidak pernah jatuh diam-diam ke full tunnel).
-- `openconnect.exe` dihentikan dengan terminate saat **Putuskan**; OS menghancurkan adapter Wintun beserta rutenya. Aturan NRPT dan rute host gateway dibersihkan oleh aplikasi. Sisa aturan akibat crash dibersihkan saat aplikasi dimulai kembali.
-- Pembaruan hanya dipasang setelah tanda tangan minisign dan versi bertanda tangan diverifikasi terhadap kunci publik bawaan aplikasi; manifest diunduh lewat HTTPS. Mode portabel menulis executable sementara di folder aplikasi (bukan folder temp pengguna) dan menjalankan pembantu PowerShell lewat `-EncodedCommand`, sehingga tidak memakai skrip temp yang dapat diubah. Mode portabel membutuhkan folder executable yang dapat ditulis; bila tidak, gunakan installer NSIS.
+- The app asks for Administrator confirmation on launch; without Administrator privileges, VPN connections are refused by preflight (elevation is checked before connecting).
+- Only IPv4 is supported for split routes and internal DNS. IPv6 from the server is disabled on the VPN adapter so it cannot take over the default route.
+- A server certificate pin is strongly recommended. Without a pin, `openconnect` uses the system CA validation.
+- Internal domains require internal DNS provided by the VPN server. If the server does not provide DNS and there are no IPs/CIDRs, the connection is considered failed (it never silently falls back to a full tunnel).
+- `openconnect.exe` is terminated on **Disconnect VPN**; the OS destroys the Wintun adapter along with its routes. NRPT rules and gateway host routes are cleaned up by the app. Any leftover rules from a crash are cleaned up the next time the app starts.
+- Updates are only installed after the minisign signature and the signed version are verified against the app's embedded public key; the manifest is downloaded over HTTPS. Portable mode writes a temporary executable in the application folder (not the user's temp folder) and runs the PowerShell helper through `-EncodedCommand`, so it does not use a modifiable temp script. Portable mode requires the executable folder to be writable; if it is not, use the NSIS installer.
