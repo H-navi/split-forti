@@ -35,7 +35,7 @@ use crate::models::{
     LogEntry, ProfileListItem, VpnProfile, VpnStatus,
 };
 use crate::network::{is_elevated, NetworkConfigurator, WindowsNrpt};
-use crate::paths::{resolve_resources_dir, AppPaths};
+use crate::paths::{ensure_embedded_resources, resolve_resources_dir, AppPaths};
 
 const TRAY_ID: &str = "splitforti-tray";
 const TRAY_MENU_SHOW: &str = "tray-show";
@@ -117,9 +117,8 @@ impl TauriApp {
 fn resource_candidates(app: &AppHandle) -> Vec<PathBuf> {
     let mut candidates = Vec::new();
     if let Ok(resource_dir) = app.path().resource_dir() {
-        // `bundle.resources` memetakan `resources/` ke folder resource aplikasi,
-        // sehingga sidecar dapat berada di `<resource_dir>/resources` atau
-        // langsung di `<resource_dir>`.
+        // Resource eksternal opsional (mis. `SPLITFORTI_RESOURCES` atau folder
+        // `resources/` di direktori instalasi) dicek sebelum arsip bawaan.
         candidates.push(resource_dir.join("resources"));
         candidates.push(resource_dir);
     }
@@ -135,7 +134,18 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     });
     let network: Arc<dyn NetworkConfigurator> = Arc::new(WindowsNrpt::new());
     let credentials: Arc<dyn CredentialStore> = Arc::new(KeyringCredentialStore::new());
-    let resources_dir = resolve_resources_dir(&resource_candidates(&handle));
+    let mut extraction_error: Option<String> = None;
+    let resources_dir = match resolve_resources_dir(&resource_candidates(&handle)) {
+        Some(dir) => Some(dir),
+        // Tidak ada resource eksternal: ekstrak arsip bawaan executable ke cache.
+        None => match ensure_embedded_resources() {
+            Ok(dir) => Some(dir),
+            Err(error) => {
+                extraction_error = Some(format!("Gagal mengekstrak resource bawaan: {error}"));
+                None
+            }
+        },
+    };
     let elevation = is_elevated();
 
     let state = Arc::new(AppState::new(AppStateConfig {
@@ -148,6 +158,9 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         elevation,
         credential_backend: "Windows Credential Manager".into(),
     }));
+    if let Some(error) = extraction_error {
+        state.app_log("app", error);
+    }
 
     let cleanup_gate = Arc::new(CleanupGate::new());
     app.manage(TauriApp::new(state.clone(), cleanup_gate.clone()));

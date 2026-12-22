@@ -12,7 +12,7 @@ Dibangun dengan **Rust + Tauri v2** dan antarmuka web lokal tanpa langkah build 
 - **Autentikasi interaktif**: password dikirim lewat `stdin`, prompt OTP/2FA/challenge ditangkap dari output `openconnect` dan ditampilkan sebagai dialog.
 - **Password aman** di Windows Credential Manager (lewat crate `keyring`); password/OTP tidak pernah ditulis ke profil JSON atau log.
 - **Profil tersimpan** di `%APPDATA%\SplitForti\profiles.json`, dengan penulisan atomik.
-- **Sidecar OpenConnect terbundel** (OpenConnect 9.21 + DLL + `wintun.dll` + `vpnc-script-win.js`), tanpa FortiClient dan tanpa WSL.
+- **Sidecar OpenConnect terbundel di dalam executable** (OpenConnect 9.21 + DLL + `wintun.dll` + `vpnc-script-win.js` + `splitforti-script.js`), tanpa FortiClient dan tanpa WSL. Saat pertama dijalankan, arsip resource bawaan diekstrak otomatis ke `%LOCALAPPDATA%\SplitForti\resources\<versi>` sehingga distribusi portabel cukup satu berkas `splitforti.exe`.
 - **System tray**, modal OTP, menu **Allowlist** global dengan pratinjau, konsol log, dan status koneksi real-time.
 - **Keterangan langkah koneksi**: saat menghubungkan, modal menampilkan progres preflight (langkah 1/6) dan dasbor menampilkan panel enam langkah nyata (Menyiapkan koneksi, Menjalankan OpenConnect, Autentikasi & verifikasi, Membentuk terowongan, Menerapkan rute & DNS, Sesi siap) beserta detail tahap dari backend. Setelah koneksi dibatalkan/diputus, profil lain dapat langsung dihubungkan tanpa restart dan tombol modal kembali siap.
 - **UAC**: executable dibuka dengan manifest `asInvoker`; saat aplikasi dibuka muncul dialog konfirmasi **Jalankan sebagai Administrator?**. Bila dipilih, aplikasi dijalankan ulang lewat UAC (`runas`) agar dapat membuat adapter Wintun, rute, dan aturan NRPT. Anda juga dapat lanjut tanpa Administrator untuk mengelola profil/allowlist.
@@ -32,6 +32,7 @@ Prasyarat untuk membangun dari source:
 cargo run --manifest-path src-tauri/Cargo.toml
 
 # atau membuat installer NSIS
+cargo install tauri-cli --version "^2" --locked
 cargo tauri build
 ```
 
@@ -41,7 +42,15 @@ Menjalankan pengujian:
 cargo test --manifest-path src-tauri/Cargo.toml
 ```
 
-Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/`. Jalankan aplikasi hasil build, klik **Jalankan sebagai Administrator** pada dialog konfirmasi saat aplikasi dibuka lalu setujui prompt UAC (atau pilih **Lanjut Tanpa Administrator** untuk sekadar mengelola profil/allowlist), lalu:
+Membuat executable portabel satu berkas (tanpa Tauri CLI):
+
+```powershell
+cargo build --release --manifest-path src-tauri/Cargo.toml
+```
+
+Hasilnya `src-tauri/target/release/splitforti.exe` sudah memuat resource OpenConnect, DLL, `wintun.dll`, dan skrip. Salin satu berkas itu ke folder mana pun; saat pertama dijalankan resource diekstrak ke `%LOCALAPPDATA%\SplitForti\resources\<versi>`. `SPLITFORTI_RESOURCES` dan folder `resources\` di samping executable tetap dapat dipakai sebagai override manual.
+
+Build installer menghasilkan berkas di `src-tauri/target/release/bundle/nsis/` (installer juga hanya menyalin executable karena resource sudah tertanam). Jalankan aplikasi hasil build, klik **Jalankan sebagai Administrator** pada dialog konfirmasi saat aplikasi dibuka lalu setujui prompt UAC (atau pilih **Lanjut Tanpa Administrator** untuk sekadar mengelola profil/allowlist), lalu:
 
 1. Klik **Impor Konfigurasi** dan pilih berkas konfigurasi `openfortivpn`/`openconnect` atau ekspor XML `FortiClient`, atau klik **Baru**. Untuk XML FortiClient multi-koneksi, klik **Pratinjau** lalu **Impor Semua Koneksi (N)**.
 2. Buka menu **Allowlist** dan isi daftar halaman internal global (satu entri per baris), misalnya:
