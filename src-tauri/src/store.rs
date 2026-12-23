@@ -110,12 +110,14 @@ impl ProfileStore {
                         }
                     }
                 }
+                let order_migrated = assign_missing_orders(&mut profiles);
+                sort_profiles(&mut profiles);
                 store.profiles = profiles;
                 store.allowlist = allowlist;
-                if migrated {
+                if migrated || order_migrated {
                     if let Err(e) = store.persist(&store.profiles) {
                         warnings.push(format!(
-                            "Gagal menyimpan migrasi allowlist global ke '{}': {e}",
+                            "Gagal menyimpan migrasi profil ke '{}': {e}",
                             path.display()
                         ));
                     }
@@ -205,12 +207,22 @@ impl ProfileStore {
                 profile.id = Uuid::new_v4().to_string();
             }
             if let Some(existing) = next_profiles.iter_mut().find(|p| p.id == profile.id) {
+                if profile.order <= 0 {
+                    profile.order = existing.order;
+                }
+                if profile.last_used_at.is_none() {
+                    profile.last_used_at = existing.last_used_at;
+                }
                 *existing = profile.clone();
             } else {
+                if profile.order <= 0 {
+                    profile.order = next_order(&next_profiles);
+                }
                 next_profiles.push(profile.clone());
             }
             saved.push(profile);
         }
+        sort_profiles(&mut next_profiles);
         let mut next_allowlist = self.allowlist.clone();
         for route in routes {
             if !next_allowlist.routes.contains(route) {
@@ -236,13 +248,42 @@ impl ProfileStore {
         }
         let mut next = self.profiles.clone();
         if let Some(existing) = next.iter_mut().find(|p| p.id == profile.id) {
+            if profile.order <= 0 {
+                profile.order = existing.order;
+            }
+            if profile.last_used_at.is_none() {
+                profile.last_used_at = existing.last_used_at;
+            }
             *existing = profile.clone();
         } else {
+            if profile.order <= 0 {
+                profile.order = next_order(&next);
+            }
             next.push(profile.clone());
         }
+        sort_profiles(&mut next);
         self.persist(&next)?;
         self.profiles = next;
         Ok(profile)
+    }
+
+    /// Perbarui waktu terakhir profil dipakai (Unix ms) lalu simpan atomik.
+    /// Mengembalikan `true` bila profil ditemukan.
+    pub fn touch_last_used(&mut self, id: &str, timestamp_ms: i64) -> Result<bool, String> {
+        let mut next = self.profiles.clone();
+        let Some(profile) = next.iter_mut().find(|p| p.id == id) else {
+            return Ok(false);
+        };
+        if profile
+            .last_used_at
+            .map_or(false, |previous| previous >= timestamp_ms)
+        {
+            return Ok(true);
+        }
+        profile.last_used_at = Some(timestamp_ms);
+        self.persist(&next)?;
+        self.profiles = next;
+        Ok(true)
     }
 
     /// Hapus profil berdasarkan ID. Mengembalikan `true` bila ada yang dihapus.
@@ -282,6 +323,44 @@ impl ProfileStore {
         bytes.push(b'\n');
         atomic_write(&self.path, &bytes)
     }
+}
+
+fn next_order(profiles: &[VpnProfile]) -> i64 {
+    profiles
+        .iter()
+        .map(|p| p.order)
+        .max()
+        .unwrap_or(0)
+        .saturating_add(1)
+}
+
+/// Profil lama tanpa field `order` (0) diberi urutan berurutan sesuai posisi
+/// di berkas agar urutan kustom tetap stabil setelah restart.
+fn assign_missing_orders(profiles: &mut [VpnProfile]) -> bool {
+    let mut next = profiles
+        .iter()
+        .map(|p| p.order)
+        .filter(|o| *o > 0)
+        .max()
+        .unwrap_or(0);
+    let mut changed = false;
+    for profile in profiles.iter_mut() {
+        if profile.order <= 0 {
+            next = next.saturating_add(1);
+            profile.order = next;
+            changed = true;
+        }
+    }
+    changed
+}
+
+fn sort_profiles(profiles: &mut [VpnProfile]) {
+    profiles.sort_by(|a, b| {
+        a.order
+            .cmp(&b.order)
+            .then_with(|| a.name.to_lowercase().cmp(&b.name.to_lowercase()))
+            .then_with(|| a.id.cmp(&b.id))
+    });
 }
 
 fn with_suffix(path: &Path, suffix: &str) -> PathBuf {
@@ -509,6 +588,81 @@ mod tests {
         let (reloaded, warnings) = ProfileStore::load(&path);
         assert!(warnings.is_empty());
         assert_eq!(reloaded.allowlist(), allowlist);
+    }
+
+    #[test]
+    fn legacy_profiles_without_metadata_load_with_stable_order() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        fs::write(
+            &path,
+            br#"{
+  "version": 1,
+  "profiles": [
+    {"name": "Lama A", "gateway": "a.example.com:443", "username": "alice"},
+    {"name": "Lama B", "gateway": "b.example.com:443", "username": "bob"}
+  ]
+}"#,
+        )
+        .unwrap();
+        let (store, warnings) = ProfileStore::load(&path);
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(store.profiles().len(), 2);
+        assert_eq!(store.profiles()[0].name, "Lama A");
+        assert_eq!(store.profiles()[0].order, 1);
+        assert_eq!(store.profiles()[0].group, None);
+        assert!(store.profiles()[0].tags.is_empty());
+        assert_eq!(store.profiles()[0].last_used_at, None);
+        assert_eq!(store.profiles()[1].name, "Lama B");
+        assert_eq!(store.profiles()[1].order, 2);
+        let text = fs::read_to_string(&path).unwrap();
+        assert!(text.contains("\"order\": 1"), "{text}");
+        let (reloaded, warnings) = ProfileStore::load(&path);
+        assert!(warnings.is_empty());
+        assert_eq!(reloaded.profiles(), store.profiles());
+    }
+
+    #[test]
+    fn metadata_order_and_last_used_round_trip() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().join("profiles.json");
+        let (mut store, _) = ProfileStore::load(&path);
+        let mut second = sample("Beta");
+        second.group = Some("Cabang".into());
+        second.tags = vec!["produksi".into(), "vpn".into()];
+        second.order = 2;
+        let second = store.upsert(second).unwrap();
+        let mut first = sample("Alpha");
+        first.order = 1;
+        let first = store.upsert(first).unwrap();
+        assert_eq!(store.profiles()[0].id, first.id);
+        assert_eq!(store.profiles()[1].id, second.id);
+
+        assert!(store.touch_last_used(&first.id, 1_700_000_000_000).unwrap());
+        assert!(!store.touch_last_used("tidak-ada", 1).unwrap());
+        let (reloaded, warnings) = ProfileStore::load(&path);
+        assert!(warnings.is_empty());
+        assert_eq!(reloaded.profiles()[0].group.as_deref(), None);
+        let beta = reloaded.get(&second.id).unwrap();
+        assert_eq!(beta.group.as_deref(), Some("Cabang"));
+        assert_eq!(beta.tags, vec!["produksi", "vpn"]);
+        assert_eq!(beta.order, 2);
+        assert_eq!(
+            reloaded.get(&first.id).unwrap().last_used_at,
+            Some(1_700_000_000_000)
+        );
+
+        // Update tanpa last_used_at/order tidak menghapus metadata lama.
+        let mut edited = beta.clone();
+        edited.name = "Beta Baru".into();
+        edited.order = 0;
+        edited.last_used_at = None;
+        let saved = reloaded_upsert(&path, edited);
+        assert_eq!(saved.order, 2);
+        let (again, _) = ProfileStore::load(&path);
+        let beta = again.get(&second.id).unwrap();
+        assert_eq!(beta.name, "Beta Baru");
+        assert_eq!(beta.group.as_deref(), Some("Cabang"));
     }
 
     #[test]

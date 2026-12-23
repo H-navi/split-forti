@@ -565,6 +565,39 @@ pub fn normalize_profile(mut profile: VpnProfile) -> Result<VpnProfile, String> 
     }
     profile.split_routes = routes;
     profile.internal_domains = domains;
+
+    // Metadata manajemen profil (Sesi 16); field opsional agar JSON lama tetap terbaca.
+    profile.group = profile
+        .group
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(str::to_string);
+    if let Some(group) = &profile.group {
+        if group.chars().count() > 60 {
+            return Err("Grup profil maksimal 60 karakter".into());
+        }
+    }
+    let mut tags: Vec<String> = Vec::new();
+    for raw in &profile.tags {
+        let tag = raw.trim();
+        if tag.is_empty() {
+            continue;
+        }
+        if tag.chars().count() > 32 {
+            return Err("Tag profil maksimal 32 karakter".into());
+        }
+        if !tags.iter().any(|t| t.to_lowercase() == tag.to_lowercase()) {
+            tags.push(tag.to_string());
+        }
+    }
+    if tags.len() > 20 {
+        return Err("Tag profil maksimal 20".into());
+    }
+    profile.tags = tags;
+    if profile.order < 0 {
+        return Err("Urutan profil tidak boleh negatif".into());
+    }
     Ok(profile)
 }
 
@@ -670,6 +703,10 @@ mod tests {
             mtu: 1354,
             split_routes: vec!["10.0.0.0/8".into()],
             internal_domains: vec![".example.co.id".into()],
+            group: None,
+            tags: Vec::new(),
+            order: 0,
+            last_used_at: None,
         }
     }
 
@@ -891,6 +928,42 @@ mod tests {
         let mut bad = sample_profile();
         bad.gateway = "bad host".into();
         assert!(normalize_profile(bad).is_err());
+    }
+
+    #[test]
+    fn normalize_profile_normalizes_management_metadata() {
+        let mut profile = sample_profile();
+        profile.group = Some("  Cabang  ".into());
+        profile.tags = vec![
+            " VPN ".into(),
+            "".into(),
+            "vpn".into(),
+            "Penting".into(),
+        ];
+        profile.order = 3;
+        let normalized = normalize_profile(profile).unwrap();
+        assert_eq!(normalized.group.as_deref(), Some("Cabang"));
+        assert_eq!(normalized.tags, vec!["VPN", "Penting"]);
+        assert_eq!(normalized.order, 3);
+
+        let mut empty_group = sample_profile();
+        empty_group.group = Some("   ".into());
+        empty_group.tags = vec!["".into()];
+        let normalized = normalize_profile(empty_group).unwrap();
+        assert_eq!(normalized.group, None);
+        assert!(normalized.tags.is_empty());
+
+        let mut bad_order = sample_profile();
+        bad_order.order = -1;
+        assert!(normalize_profile(bad_order).is_err());
+
+        let mut long_group = sample_profile();
+        long_group.group = Some("g".repeat(61));
+        assert!(normalize_profile(long_group).is_err());
+
+        let mut long_tag = sample_profile();
+        long_tag.tags = vec!["t".repeat(33)];
+        assert!(normalize_profile(long_tag).is_err());
     }
 
     #[test]

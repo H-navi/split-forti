@@ -1052,6 +1052,10 @@ fn finalize_import(
         mtu,
         split_routes: routes,
         internal_domains: domains,
+        group: None,
+        tags: Vec::new(),
+        order: 0,
+        last_used_at: None,
     };
     let profile = normalize_profile(profile)?;
 
@@ -1895,6 +1899,10 @@ fn forti_profile(
         mtu: DEFAULT_MTU,
         split_routes: Vec::new(),
         internal_domains: Vec::new(),
+        group: None,
+        tags: Vec::new(),
+        order: 0,
+        last_used_at: None,
     })
 }
 

@@ -1060,6 +1060,42 @@ textarea:focus-visible {
   gap: 12px;
 }
 
+.profile-toolbar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-end;
+  gap: 12px;
+  margin-bottom: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: var(--radius);
+  background: rgba(15, 24, 43, 0.55);
+}
+
+.profile-toolbar .field {
+  flex: 1 1 170px;
+}
+
+.profile-toolbar .profile-search-field {
+  flex: 2 1 260px;
+}
+
+.profile-toolbar select,
+.profile-toolbar input {
+  min-width: 0;
+}
+
+.profile-toolbar-end {
+  display: flex;
+  align-items: center;
+  padding-bottom: 1px;
+}
+
+.profile-result-summary {
+  margin: 0 0 10px;
+  font-size: 12.5px;
+}
+
 .profile-card {
   display: flex;
   align-items: stretch;
@@ -1171,6 +1207,7 @@ label {
 }
 
 input[type="text"],
+input[type="search"],
 input[type="password"],
 input[type="number"],
 select,

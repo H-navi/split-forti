@@ -722,6 +722,17 @@ fn delete_profile(
     Ok(())
 }
 
+#[tauri::command(rename_all = "snake_case")]
+fn duplicate_profile(
+    handle: AppHandle,
+    app: State<'_, TauriApp>,
+    id: String,
+) -> Result<ProfileListItem, String> {
+    let saved = app.inner.duplicate_profile(&id)?;
+    refresh_tray(&handle, None);
+    Ok(saved)
+}
+
 #[tauri::command]
 fn get_allowlist(app: State<'_, TauriApp>) -> AllowlistPreview {
     app.inner.allowlist()
@@ -938,6 +949,7 @@ pub fn run() {
             list_profiles,
             save_profile,
             delete_profile,
+            duplicate_profile,
             get_allowlist,
             set_allowlist,
             preview_allowlist,

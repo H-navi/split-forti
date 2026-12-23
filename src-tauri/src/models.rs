@@ -116,6 +116,18 @@ pub struct VpnProfile {
     /// Domain NRPT hasil impor / data lama (lihat catatan `split_routes`).
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub internal_domains: Vec<String>,
+    /// Grup opsional untuk mengelompokkan profil (mis. "Kantor Pusat").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub group: Option<String>,
+    /// Tag bebas untuk filter profil (tanpa membedakan huruf besar/kecil).
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub tags: Vec<String>,
+    /// Urutan tampilan profil (1 = paling atas). 0 berarti otomatis di akhir.
+    #[serde(default)]
+    pub order: i64,
+    /// Waktu terakhir profil berhasil dipakai untuk koneksi (Unix ms).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub last_used_at: Option<i64>,
 }
 
 impl Default for VpnProfile {
@@ -132,6 +144,10 @@ impl Default for VpnProfile {
             mtu: DEFAULT_MTU,
             split_routes: Vec::new(),
             internal_domains: Vec::new(),
+            group: None,
+            tags: Vec::new(),
+            order: 0,
+            last_used_at: None,
         }
     }
 }

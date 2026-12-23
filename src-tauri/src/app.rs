@@ -149,6 +149,33 @@ fn absolutize(path: PathBuf) -> PathBuf {
     }
 }
 
+/// Nama unik untuk hasil duplikasi profil (maksimal 100 karakter).
+fn unique_copy_name(base: &str, existing_lower: &[String]) -> String {
+    let base = base.trim();
+    let mut attempt: u32 = 1;
+    loop {
+        let suffix = if attempt == 1 {
+            " (copy)".to_string()
+        } else {
+            format!(" (copy {attempt})")
+        };
+        let max_base = 100usize.saturating_sub(suffix.chars().count());
+        let mut truncated: String = base.chars().take(max_base).collect();
+        truncated = truncated.trim_end().to_string();
+        if truncated.is_empty() {
+            truncated = "VPN".to_string();
+        }
+        let candidate = format!("{truncated}{suffix}");
+        if !existing_lower
+            .iter()
+            .any(|name| name == &candidate.to_lowercase())
+        {
+            return candidate;
+        }
+        attempt += 1;
+    }
+}
+
 /// Ambil IP gateway literal dari gateway ternormalisasi (`host:port`).
 fn gateway_ipv4(gateway: &str) -> Option<String> {
     let host = if let Some(rest) = gateway.strip_prefix('[') {
@@ -473,6 +500,23 @@ impl AppState {
         }
     }
 
+    /// Perbarui metadata `last_used_at` profil (best-effort setelah sesi dimulai).
+    fn mark_profile_used(&self, profile_id: &str) {
+        let timestamp = now_ms();
+        if timestamp == 0 {
+            return;
+        }
+        if let Err(error) = self
+            .lock_profiles()
+            .touch_last_used(profile_id, timestamp as i64)
+        {
+            self.app_log(
+                "app",
+                format!("Peringatan: gagal memperbarui waktu terakhir profil dipakai: {error}"),
+            );
+        }
+    }
+
     fn clear_last_profile_if(&self, profile_id: &str) {
         let error = {
             let mut store = self.lock_settings();
@@ -676,6 +720,34 @@ impl AppState {
         }
         self.clear_last_profile_if(id);
         Ok(())
+    }
+
+    /// Duplikasi profil dengan ID baru. Kredensial (password/secret) tidak
+    /// pernah disalin: profil baru selalu mulai tanpa password tersimpan.
+    pub fn duplicate_profile(&self, id: &str) -> Result<ProfileListItem, String> {
+        let mut store = self.lock_profiles();
+        let source = store
+            .get(id)
+            .cloned()
+            .ok_or_else(|| format!("Profil tidak ditemukan: {id}"))?;
+        let existing_names: Vec<String> = store
+            .profiles()
+            .iter()
+            .map(|p| p.name.to_lowercase())
+            .collect();
+
+        let mut copy = source;
+        copy.id.clear();
+        copy.name = unique_copy_name(&copy.name, &existing_names);
+        copy.order = 0;
+        copy.last_used_at = None;
+        copy.split_routes.clear();
+        copy.internal_domains.clear();
+        let normalized = normalize_profile(copy)?;
+        // Simpan tanpa menyentuh Credential Manager agar password tidak
+        // pernah tersalin ke profil baru.
+        let saved = store.upsert(normalized)?;
+        Ok(self.list_item(saved))
     }
 
     pub fn preview_import(
@@ -1010,6 +1082,7 @@ impl AppState {
         match self.engine.begin(spec, password) {
             Ok(()) => {
                 self.remember_last_profile(&profile.id);
+                self.mark_profile_used(&profile.id);
                 Ok(())
             }
             Err(error) => {
@@ -1508,6 +1581,70 @@ mod tests {
     }
 
     #[test]
+    fn duplicate_profile_creates_new_id_and_never_copies_credentials() {
+        let h = Harness::new(true, false);
+        let mut source = h.draft("Kantor", "vpn.example.com");
+        source.group = Some("  Pusat  ".into());
+        source.tags = vec!["Produksi".into(), "produksi".into(), " penting ".into()];
+        source.order = 1;
+        let item = h
+            .state
+            .save_profile(source, Some("rahasia-asli".into()), true)
+            .unwrap();
+        assert_eq!(item.profile.group.as_deref(), Some("Pusat"));
+        assert_eq!(item.profile.tags, vec!["Produksi", "penting"]);
+        assert!(item.has_saved_password);
+
+        let copy = h.state.duplicate_profile(&item.profile.id).unwrap();
+        assert_ne!(copy.profile.id, item.profile.id);
+        assert_eq!(copy.profile.name, "Kantor (copy)");
+        assert_eq!(copy.profile.gateway, item.profile.gateway);
+        assert_eq!(copy.profile.username, item.profile.username);
+        assert_eq!(copy.profile.group.as_deref(), Some("Pusat"));
+        assert_eq!(copy.profile.tags, vec!["Produksi", "penting"]);
+        assert_eq!(copy.profile.order, 2);
+        assert_eq!(copy.profile.last_used_at, None);
+        assert!(!copy.has_saved_password);
+        assert_eq!(h.credentials.get_password(&copy.profile.id).unwrap(), None);
+        assert_eq!(
+            h.credentials.get_password(&item.profile.id).unwrap().as_deref(),
+            Some("rahasia-asli")
+        );
+        // Password asli tidak boleh bocor ke profiles.json.
+        let json = fs::read_to_string(h.state.paths().profiles_path.clone()).unwrap();
+        assert!(!json.contains("rahasia-asli"), "{json}");
+
+        // Duplikat berikutnya memakai nama unik berikutnya dan tetap tanpa password.
+        let copy2 = h.state.duplicate_profile(&item.profile.id).unwrap();
+        assert_ne!(copy2.profile.id, copy.profile.id);
+        assert_eq!(copy2.profile.name, "Kantor (copy 2)");
+        assert!(!copy2.has_saved_password);
+        assert_eq!(h.state.list_profiles().len(), 3);
+
+        // ID tidak ada menghasilkan error jelas.
+        let err = h.state.duplicate_profile("tidak-ada").unwrap_err();
+        assert!(err.contains("tidak ditemukan"), "{err}");
+    }
+
+    #[test]
+    fn duplicate_profile_clears_last_used_at() {
+        let h = Harness::new(true, false);
+        let item = h
+            .state
+            .save_profile(h.draft("Kantor", "vpn.example.com"), None, false)
+            .unwrap();
+        h.state
+            .lock_profiles()
+            .touch_last_used(&item.profile.id, 1_700_000_000_000)
+            .unwrap();
+        let copy = h.state.duplicate_profile(&item.profile.id).unwrap();
+        assert_eq!(copy.profile.last_used_at, None);
+        let source = h.state.list_profiles();
+        let source = source.iter().find(|i| i.profile.id == item.profile.id).unwrap();
+        assert_eq!(source.profile.last_used_at, Some(1_700_000_000_000));
+    }
+
+    #[test]
     fn preview_import_hides_password_and_import_profile_stores_it() {
         let h = Harness::new(true, false);
         let config = "\
@@ -1809,10 +1946,21 @@ set-routes = 1
             )
             .unwrap();
         let id = item.profile.id.clone();
+        assert_eq!(item.profile.last_used_at, None);
 
         // Password tersimpan dipakai saat argumen password kosong.
         h.state.connect(&id, None, false).unwrap();
         assert_eq!(h.state.status().phase, ConnectionPhase::Connecting);
+        let used = h
+            .state
+            .list_profiles()
+            .into_iter()
+            .find(|entry| entry.profile.id == id)
+            .unwrap();
+        assert!(used.profile.last_used_at.is_some());
+        let (reloaded, warnings) = ProfileStore::load(h.state.paths().profiles_path.clone());
+        assert!(warnings.is_empty());
+        assert!(reloaded.get(&id).unwrap().last_used_at.is_some());
 
         // Berkas runtime ditulis sebelum proses dijalankan.
         let routes = fs::read_to_string(&h.state.paths().routes_path).unwrap();

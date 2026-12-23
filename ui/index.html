@@ -186,6 +186,32 @@
               <button type="button" class="btn primary" id="btn-add-profile" data-i18n="profiles.add">Add Profile</button>
             </div>
           </header>
+          <div id="profile-toolbar" class="profile-toolbar">
+            <div class="field profile-search-field">
+              <label for="profile-search" data-i18n="profiles.searchLabel">Search</label>
+              <input id="profile-search" type="search" autocomplete="off" spellcheck="false" data-i18n-placeholder="profiles.searchPlaceholder" placeholder="Name, gateway, username, group, or tag" />
+            </div>
+            <div class="field">
+              <label for="profile-filter-group" data-i18n="profiles.filterGroup">Group</label>
+              <select id="profile-filter-group"></select>
+            </div>
+            <div class="field">
+              <label for="profile-filter-tag" data-i18n="profiles.filterTag">Tag</label>
+              <select id="profile-filter-tag"></select>
+            </div>
+            <div class="field">
+              <label for="profile-sort" data-i18n="profiles.sortBy">Sort by</label>
+              <select id="profile-sort">
+                <option value="order" data-i18n="profiles.sortOrder">Custom order</option>
+                <option value="name" data-i18n="profiles.sortName">Name (A-Z)</option>
+                <option value="last_used" data-i18n="profiles.sortLastUsed">Last used</option>
+              </select>
+            </div>
+            <div class="profile-toolbar-end">
+              <button type="button" class="btn ghost small" id="btn-profile-clear-filters" data-i18n="profiles.clearFilters">Clear Filters</button>
+            </div>
+          </div>
+          <p class="muted profile-result-summary hidden" id="profile-result-summary" aria-live="polite"></p>
           <div id="profiles-list" class="profile-list"></div>
         </div>
 
@@ -245,6 +271,21 @@
               <div class="field">
                 <label for="pf-authgroup" data-i18n="field.authgroup">Auth Group</label>
                 <input id="pf-authgroup" type="text" spellcheck="false" data-i18n-placeholder="field.optional" placeholder="Optional" autocomplete="off" />
+              </div>
+              <div class="field">
+                <label for="pf-group" data-i18n="field.group">Group</label>
+                <input id="pf-group" type="text" maxlength="60" data-i18n-placeholder="field.groupPlaceholder" placeholder="e.g. Head Office" autocomplete="off" />
+                <span class="hint" data-i18n="field.groupHint">Optional. Used to filter profiles.</span>
+              </div>
+              <div class="field">
+                <label for="pf-tags" data-i18n="field.tags">Tags</label>
+                <input id="pf-tags" type="text" data-i18n-placeholder="field.tagsPlaceholder" placeholder="e.g. office, production" autocomplete="off" />
+                <span class="hint" data-i18n="field.tagsHint">Separate tags with commas.</span>
+              </div>
+              <div class="field">
+                <label for="pf-order" data-i18n="field.order">Sort Order</label>
+                <input id="pf-order" type="number" min="0" step="1" data-i18n-placeholder="field.orderPlaceholder" placeholder="Automatic" />
+                <span class="hint" data-i18n="field.orderHint">Lower numbers appear first. Leave 0 or blank to place new profiles at the end.</span>
               </div>
             </div>
 

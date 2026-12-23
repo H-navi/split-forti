@@ -8,6 +8,7 @@
   'use strict';
 
   const MAX_LOGS = 1000;
+  const PROFILE_VIEW_STORAGE_KEY = 'splitforti.profileView';
 
   const TERMINAL_STREAMS = ['app', 'stdout', 'stderr'];
 
@@ -120,6 +121,10 @@
     settingsDirty: false,
     activeTab: 'dashboard',
     selectedProfileId: '',
+    profileQuery: '',
+    profileGroupFilter: '',
+    profileTagFilter: '',
+    profileSort: 'order',
     editorOpen: false,
     editorId: null,
     editorSaving: false,
@@ -664,6 +669,9 @@
     });
     if (target === 'allowlist') {
       runAllowlistPreviewNow();
+    }
+    if (target === 'profiles') {
+      if (state.ready && !state.editorOpen) refreshProfiles();
     }
     if (target === 'logs') {
       state.unreadLogs = false;
@@ -1843,6 +1851,7 @@
       $('connect-password').value = '';
       setConnectProgress(false);
       hideModal('modal-connect');
+      await refreshProfiles();
       switchTab('dashboard');
     } catch (err) {
       setConnectProgress(false);
@@ -1865,11 +1874,180 @@
     renderSessionViews();
   }
 
+  function profileGroupOf(profile) {
+    return profile && typeof profile.group === 'string' ? profile.group.trim() : '';
+  }
+
+  function profileTagsOf(profile) {
+    if (!profile || !Array.isArray(profile.tags)) return [];
+    const seen = new Set();
+    const tags = [];
+    for (const raw of profile.tags) {
+      const tag = String(raw == null ? '' : raw).trim();
+      if (!tag) continue;
+      const key = tag.toLowerCase();
+      if (seen.has(key)) continue;
+      seen.add(key);
+      tags.push(tag);
+    }
+    return tags;
+  }
+
+  function loadProfileView() {
+    try {
+      const raw = window.localStorage.getItem(PROFILE_VIEW_STORAGE_KEY);
+      if (!raw) return;
+      const saved = JSON.parse(raw);
+      if (!saved || typeof saved !== 'object') return;
+      if (typeof saved.query === 'string') state.profileQuery = saved.query.slice(0, 200);
+      if (typeof saved.group === 'string') state.profileGroupFilter = saved.group;
+      if (typeof saved.tag === 'string') state.profileTagFilter = saved.tag;
+      if (['order', 'name', 'last_used'].includes(saved.sort)) state.profileSort = saved.sort;
+    } catch (_e) {
+      /* localStorage dapat tidak tersedia */
+    }
+  }
+
+  function persistProfileView() {
+    try {
+      window.localStorage.setItem(
+        PROFILE_VIEW_STORAGE_KEY,
+        JSON.stringify({
+          query: state.profileQuery,
+          group: state.profileGroupFilter,
+          tag: state.profileTagFilter,
+          sort: state.profileSort,
+        }),
+      );
+    } catch (_e) {
+      /* abaikan */
+    }
+  }
+
+  function profileFacets() {
+    const groups = new Map();
+    const tags = new Map();
+    for (const item of state.profiles || []) {
+      const p = item && item.profile ? item.profile : null;
+      if (!p) continue;
+      const group = profileGroupOf(p);
+      if (group) {
+        const key = group.toLowerCase();
+        if (!groups.has(key)) groups.set(key, group);
+      }
+      for (const tag of profileTagsOf(p)) {
+        const key = tag.toLowerCase();
+        if (!tags.has(key)) tags.set(key, tag);
+      }
+    }
+    const sorted = (map) =>
+      Array.from(map.values()).sort((a, b) =>
+        a.localeCompare(b, localeTag(), { sensitivity: 'base', numeric: true }),
+      );
+    return { groups: sorted(groups), tags: sorted(tags) };
+  }
+
+  function fillProfileFacetSelect(select, allKey, values, currentValue) {
+    if (!select) return '';
+    const current = typeof currentValue === 'string' ? currentValue.trim() : '';
+    const matched = values.find((value) => value.toLowerCase() === current.toLowerCase()) || '';
+    select.replaceChildren(
+      el('option', { value: '', text: t(allKey) }),
+      ...values.map((value) => el('option', { value: value, text: value })),
+    );
+    select.value = matched;
+    return matched;
+  }
+
+  function profileMatchesSearch(profile, query) {
+    if (!query) return true;
+    const haystack = [
+      profile.name,
+      profile.gateway,
+      profile.username,
+      profileGroupOf(profile),
+      profile.authgroup,
+      profile.protocol,
+      protocolLabel(profile.protocol),
+      profileTagsOf(profile).join(' '),
+    ]
+      .filter(Boolean)
+      .join(' ')
+      .toLowerCase();
+    return haystack.includes(query);
+  }
+
+  function visibleProfiles() {
+    const query = state.profileQuery.trim().toLowerCase();
+    const groupFilter = state.profileGroupFilter.trim().toLowerCase();
+    const tagFilter = state.profileTagFilter.trim().toLowerCase();
+    const nameCompare = (a, b) =>
+      String(a.name || '').localeCompare(String(b.name || ''), localeTag(), {
+        sensitivity: 'base',
+        numeric: true,
+      });
+    const items = (state.profiles || []).filter((item) => {
+      const p = item && item.profile ? item.profile : null;
+      if (!p) return false;
+      if (groupFilter && profileGroupOf(p).toLowerCase() !== groupFilter) return false;
+      if (
+        tagFilter &&
+        !profileTagsOf(p).some((tag) => tag.toLowerCase() === tagFilter)
+      ) {
+        return false;
+      }
+      return profileMatchesSearch(p, query);
+    });
+    items.sort((a, b) => {
+      const pa = a.profile;
+      const pb = b.profile;
+      if (state.profileSort === 'name') {
+        return (
+          nameCompare(pa, pb) ||
+          (Number(pa.order) || 0) - (Number(pb.order) || 0) ||
+          String(pa.id).localeCompare(String(pb.id))
+        );
+      }
+      if (state.profileSort === 'last_used') {
+        const ua =
+          typeof pa.last_used_at === 'number' && pa.last_used_at > 0 ? pa.last_used_at : -1;
+        const ub =
+          typeof pb.last_used_at === 'number' && pb.last_used_at > 0 ? pb.last_used_at : -1;
+        return ub - ua || nameCompare(pa, pb) || String(pa.id).localeCompare(String(pb.id));
+      }
+      return (
+        (Number(pa.order) || 0) - (Number(pb.order) || 0) ||
+        nameCompare(pa, pb) ||
+        String(pa.id).localeCompare(String(pb.id))
+      );
+    });
+    return items;
+  }
+
+  function clearProfileFilters() {
+    state.profileQuery = '';
+    state.profileGroupFilter = '';
+    state.profileTagFilter = '';
+    persistProfileView();
+    const search = $('profile-search');
+    if (search) search.value = '';
+    renderProfiles();
+  }
+
   function renderProfiles() {
     const container = $('profiles-list');
-    $('nav-profile-count').textContent = String(state.profiles.length);
+    const total = state.profiles.length;
+    $('nav-profile-count').textContent = String(total);
 
-    if (state.profiles.length === 0) {
+    const toolbar = $('profile-toolbar');
+    const summary = $('profile-result-summary');
+
+    if (total === 0) {
+      if (toolbar) toolbar.classList.add('hidden');
+      if (summary) {
+        summary.textContent = '';
+        summary.classList.add('hidden');
+      }
       container.replaceChildren(
         el('div', { class: 'empty-state' }, [
           el('h3', { text: t('profiles.emptyTitle') }),
@@ -1893,14 +2071,77 @@
       return;
     }
 
+    if (toolbar) toolbar.classList.remove('hidden');
+    const facets = profileFacets();
+    const nextGroup = fillProfileFacetSelect(
+      $('profile-filter-group'),
+      'profiles.allGroups',
+      facets.groups,
+      state.profileGroupFilter,
+    );
+    const nextTag = fillProfileFacetSelect(
+      $('profile-filter-tag'),
+      'profiles.allTags',
+      facets.tags,
+      state.profileTagFilter,
+    );
+    if (nextGroup !== state.profileGroupFilter || nextTag !== state.profileTagFilter) {
+      state.profileGroupFilter = nextGroup;
+      state.profileTagFilter = nextTag;
+      persistProfileView();
+    }
+    const sortSelect = $('profile-sort');
+    if (sortSelect) sortSelect.value = state.profileSort;
+    const searchInput = $('profile-search');
+    if (searchInput && document.activeElement !== searchInput) {
+      searchInput.value = state.profileQuery;
+    }
+
+    const visible = visibleProfiles();
+    const filterActive = Boolean(
+      state.profileQuery.trim() || state.profileGroupFilter || state.profileTagFilter,
+    );
+    if (summary) {
+      if (filterActive) {
+        summary.textContent = t('profiles.filteredSummary', {
+          shown: visible.length,
+          total: total,
+        });
+        summary.classList.remove('hidden');
+      } else {
+        summary.textContent = '';
+        summary.classList.add('hidden');
+      }
+    }
+
+    if (visible.length === 0) {
+      container.replaceChildren(
+        el('div', { class: 'empty-state' }, [
+          el('h3', { text: t('profiles.noMatchTitle') }),
+          el('p', { text: t('profiles.noMatchBody') }),
+          el('div', { class: 'empty-actions' }, [
+            el('button', {
+              class: 'btn ghost',
+              type: 'button',
+              text: t('profiles.clearFilters'),
+              onclick: clearProfileFilters,
+            }),
+          ]),
+        ]),
+      );
+      return;
+    }
+
     const phase = state.status ? state.status.phase : 'disconnected';
     const activeId = state.status ? state.status.active_profile_id : null;
     const busy = phase !== 'disconnected';
 
     const fragment = document.createDocumentFragment();
-    for (const item of state.profiles) {
+    for (const item of visible) {
       const p = item.profile;
       const isActive = activeId === p.id && phase !== 'disconnected';
+      const group = profileGroupOf(p);
+      const tags = profileTagsOf(p);
 
       const titleRow = [
         el('span', { class: 'profile-name', text: p.name }),
@@ -1912,12 +2153,16 @@
       if (isActive) titleRow.push(el('span', { class: 'badge ok', text: phaseLabel(phase) }));
 
       const metaRow = [
-        metaPair('Gateway', p.gateway || '—'),
-        metaPair('Username', p.username || '—'),
+        metaPair('Gateway', p.gateway || '-'),
+        metaPair('Username', p.username || '-'),
         metaPair('MTU', String(p.mtu)),
         p.no_dtls ? metaPair('DTLS', t('profiles.dtlsOff')) : null,
         p.server_cert ? metaPair(t('field.cert'), t('profiles.certPresent')) : null,
         p.authgroup ? metaPair(t('profiles.authGroup'), p.authgroup) : null,
+        group ? metaPair(t('profiles.group'), group) : null,
+        tags.length ? metaPair(t('profiles.tags'), tags.join(', ')) : null,
+        p.last_used_at ? metaPair(t('profiles.lastUsed'), formatUpdateDate(p.last_used_at)) : null,
+        p.order ? metaPair(t('profiles.order'), String(p.order)) : null,
       ].filter(Boolean);
 
       const allowRow = [];
@@ -1952,6 +2197,12 @@
         el('button', {
           class: 'btn ghost small',
           type: 'button',
+          text: t('common.duplicate'),
+          onclick: () => confirmDuplicateProfile(item),
+        }),
+        el('button', {
+          class: 'btn ghost small',
+          type: 'button',
           text: t('common.delete'),
           onclick: () => confirmDeleteProfile(item),
         }),
@@ -1969,6 +2220,21 @@
       );
     }
     container.replaceChildren(fragment);
+  }
+
+  function confirmDuplicateProfile(item) {
+    openConfirm({
+      titleKey: 'profiles.duplicateTitle',
+      messageKey: 'profiles.duplicateMessage',
+      params: { name: item.profile.name },
+      confirmLabelKey: 'profiles.duplicateConfirm',
+      danger: false,
+      onConfirm: async () => {
+        const copy = await invoke('duplicate_profile', { id: item.profile.id });
+        await refreshProfiles();
+        toast('success', t('profiles.duplicated', { name: copy.profile.name }));
+      },
+    });
   }
 
   function confirmDeleteProfile(item) {
@@ -2023,6 +2289,9 @@
 
     $('pf-cert').value = p && p.server_cert ? p.server_cert : '';
     $('pf-authgroup').value = p && p.authgroup ? p.authgroup : '';
+    $('pf-group').value = p ? profileGroupOf(p) : '';
+    $('pf-tags').value = p ? profileTagsOf(p).join(', ') : '';
+    $('pf-order').value = p && p.order ? String(p.order) : '';
     $('pf-mtu').value = p ? String(p.mtu) : '1354';
     $('pf-no-dtls').checked = p ? Boolean(p.no_dtls) : true;
     $('pf-save-password').checked = true;
@@ -2215,8 +2484,24 @@
       return;
     }
 
+    const orderRaw = $('pf-order').value.trim();
+    const order = orderRaw === '' ? 0 : Number(orderRaw);
+    if (!Number.isInteger(order) || order < 0) {
+      toast('error', t('editor.orderError'));
+      $('pf-order').focus();
+      return;
+    }
+
     const cert = $('pf-cert').value.trim();
     const authgroup = $('pf-authgroup').value.trim();
+    const group = $('pf-group').value.trim();
+    const tags = $('pf-tags')
+      .value.split(',')
+      .map((tag) => tag.trim())
+      .filter(Boolean);
+    const existing = state.editorId
+      ? state.profiles.find((entry) => entry.profile.id === state.editorId)
+      : null;
     const profile = {
       id: state.editorId || '',
       name: $('pf-name').value,
@@ -2229,6 +2514,10 @@
       mtu: mtuRaw,
       split_routes: [],
       internal_domains: [],
+      group: group ? group : null,
+      tags: tags,
+      order: order,
+      last_used_at: existing && existing.profile.last_used_at ? existing.profile.last_used_at : null,
     };
     const password = $('pf-password').value;
     const savePassword = $('pf-save-password').checked;
@@ -2743,6 +3032,28 @@
     $('btn-editor-back').addEventListener('click', closeEditor);
     $('btn-editor-cancel').addEventListener('click', closeEditor);
     $('profile-form').addEventListener('submit', handleProfileSubmit);
+    $('profile-search').addEventListener('input', (event) => {
+      state.profileQuery = event.target.value;
+      persistProfileView();
+      renderProfiles();
+    });
+    $('profile-filter-group').addEventListener('change', (event) => {
+      state.profileGroupFilter = event.target.value;
+      persistProfileView();
+      renderProfiles();
+    });
+    $('profile-filter-tag').addEventListener('change', (event) => {
+      state.profileTagFilter = event.target.value;
+      persistProfileView();
+      renderProfiles();
+    });
+    $('profile-sort').addEventListener('change', (event) => {
+      const value = event.target.value;
+      state.profileSort = ['order', 'name', 'last_used'].includes(value) ? value : 'order';
+      persistProfileView();
+      renderProfiles();
+    });
+    $('btn-profile-clear-filters').addEventListener('click', clearProfileFilters);
 
     // Allowlist global
     $('global-allowlist').addEventListener('input', scheduleAllowlistPreview);
@@ -2956,6 +3267,7 @@
 
   async function init() {
     document.documentElement.lang = state.lang;
+    loadProfileView();
     updateLanguageSwitch();
     applyStaticTranslations();
     bindEvents();
