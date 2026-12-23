@@ -15,6 +15,7 @@ pub mod file_dialog;
 pub mod importers;
 pub mod log_parser;
 pub mod models;
+pub mod netdiag;
 pub mod network;
 pub mod notifications;
 pub mod paths;
@@ -35,7 +36,7 @@ use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent}
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
 use tauri_plugin_notification::NotificationExt;
 
-use crate::allowlist::parse_allowlist_text;
+use crate::allowlist::{parse_allowlist_text, AllowlistTestResult};
 use crate::app::{AppState, AppStateConfig, LogBuffer, MAX_LOG_ENTRIES};
 use crate::backup::{
     BackupExport, BackupImportMode, BackupImportResult, BackupPreview,
@@ -45,6 +46,7 @@ use crate::diagnostics::{
     DiagnosticsBundle, DiagnosticsSummary, LogExport,
 };
 use crate::engine::StatusObserver;
+use crate::netdiag::NetworkDiagnosticsReport;
 use crate::models::{
     AllowlistPreview, AppInfo, AppSettings, Bootstrap, ConnectionPhase, ImportAllResult,
     ImportCommitResult, ImportPreview, LogEntry, ProfileListItem, ReconnectPhase, UpdateInfo,
@@ -936,6 +938,32 @@ async fn export_diagnostics(
     .map_err(|e| format!("Gagal mengekspor diagnostics: {e}"))?
 }
 
+#[tauri::command(rename_all = "snake_case")]
+async fn run_network_diagnostics(
+    app: State<'_, TauriApp>,
+    target: Option<String>,
+) -> Result<NetworkDiagnosticsReport, String> {
+    let state = app.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, String>(state.run_network_diagnostics(target.as_deref()))
+    })
+    .await
+    .map_err(|e| format!("Gagal menjalankan diagnostik jaringan: {e}"))?
+}
+
+#[tauri::command(rename_all = "snake_case")]
+async fn test_allowlist_target(
+    app: State<'_, TauriApp>,
+    target: String,
+) -> Result<AllowlistTestResult, String> {
+    let state = app.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        Ok::<_, String>(state.test_allowlist_target(&target))
+    })
+    .await
+    .map_err(|e| format!("Gagal menguji target allowlist: {e}"))?
+}
+
 #[tauri::command]
 fn get_app_info(app: State<'_, TauriApp>) -> AppInfo {
     app.inner.app_info()
@@ -1068,6 +1096,8 @@ pub fn run() {
             export_logs,
             preview_diagnostics,
             export_diagnostics,
+            run_network_diagnostics,
+            test_allowlist_target,
             get_app_info,
             get_settings,
             set_settings,

@@ -137,6 +137,13 @@
     diagnosticsMessage: null,
     diagnosticsBusy: false,
     diagnosticsExportBusy: false,
+    networkDiagReport: null,
+    networkDiagMessage: null,
+    networkDiagBusy: false,
+    networkDiagCopyBusy: false,
+    allowlistTestResult: null,
+    allowlistTestMessage: null,
+    allowlistTestBusy: false,
     importFile: null,
     importPreview: null,
     importPreviewKey: null,
@@ -3536,6 +3543,7 @@
     routes: 'diagnostics.sectionRoutes',
     nrpt: 'diagnostics.sectionNrpt',
     allowlist: 'diagnostics.sectionAllowlist',
+    network: 'diagnostics.sectionNetwork',
     logs: 'diagnostics.sectionLogs',
   };
 
@@ -3728,6 +3736,557 @@
     }
   }
 
+  /* -------------------------------------------------- network diagnostics */
+
+  const NETWORK_CHECK_LABEL_KEYS = {
+    gateway_tcp: 'networkDiag.checkGatewayTcp',
+    vpn_adapter: 'networkDiag.checkVpnAdapter',
+    route_to_host: 'networkDiag.checkRouteToHost',
+    nrpt_dns: 'networkDiag.checkNrptDns',
+    domain_resolution: 'networkDiag.checkDomainResolution',
+  };
+
+  const NETWORK_STATUS_KEYS = {
+    ok: 'networkDiag.statusOk',
+    info: 'networkDiag.statusInfo',
+    warning: 'networkDiag.statusWarning',
+    error: 'networkDiag.statusError',
+    timeout: 'networkDiag.statusTimeout',
+    skipped: 'networkDiag.statusSkipped',
+    unavailable: 'networkDiag.statusUnavailable',
+  };
+
+  const NETWORK_STATUS_BADGES = {
+    ok: 'ok',
+    info: 'accent',
+    warning: 'warn',
+    error: 'err',
+    timeout: 'warn',
+    skipped: 'neutral',
+    unavailable: 'err',
+  };
+
+  const NETWORK_CODE_KEYS = {
+    not_configured: 'networkDiag.codeNotConfigured',
+    invalid_gateway: 'networkDiag.codeInvalidGateway',
+    timeout: 'networkDiag.codeTimeout',
+    resolution_failed: 'networkDiag.codeResolutionFailed',
+    connected: 'networkDiag.codeConnected',
+    connection_failed: 'networkDiag.codeConnectionFailed',
+    probe_failed: 'networkDiag.codeProbeFailed',
+    adapter_missing_connected: 'networkDiag.codeAdapterMissingConnected',
+    adapter_not_found: 'networkDiag.codeAdapterNotFound',
+    adapter_up: 'networkDiag.codeAdapterUp',
+    adapter_down: 'networkDiag.codeAdapterDown',
+    invalid_target: 'networkDiag.codeInvalidTarget',
+    no_target: 'networkDiag.codeNoTarget',
+    unresolved: 'networkDiag.codeUnresolved',
+    no_ipv4: 'networkDiag.codeNoIpv4',
+    route_not_found: 'networkDiag.codeRouteNotFound',
+    route_vpn: 'networkDiag.codeRouteVpn',
+    route_physical: 'networkDiag.codeRoutePhysical',
+    nrpt_none: 'networkDiag.codeNrptNone',
+    nrpt_missing_allowlist: 'networkDiag.codeNrptMissing',
+    nrpt_partial: 'networkDiag.codeNrptPartial',
+    nrpt_rules: 'networkDiag.codeNrptRules',
+    ip_literal: 'networkDiag.codeIpLiteral',
+    resolved: 'networkDiag.codeResolved',
+    unavailable: 'networkDiag.codeUnavailable',
+  };
+
+  const PROXY_SUMMARY_KEYS = {
+    local_proxy: 'networkDiag.proxyLocal',
+    proxy_configured: 'networkDiag.proxyPresent',
+    check_failed: 'networkDiag.proxyCheckFailed',
+    none: 'networkDiag.proxyNone',
+  };
+
+  const PROXY_ENTRY_KEYS = {
+    configured: 'networkDiag.proxyEntryConfigured',
+    direct: 'networkDiag.proxyEntryDirect',
+    disabled: 'networkDiag.proxyEntryDisabled',
+    incomplete: 'networkDiag.proxyEntryIncomplete',
+    timeout: 'networkDiag.proxyEntryTimeout',
+    error: 'networkDiag.proxyEntryError',
+    unavailable: 'networkDiag.proxyEntryUnavailable',
+  };
+
+  const ALLOWLIST_KIND_KEYS = {
+    ipv4: 'networkDiag.kindIpv4',
+    domain: 'networkDiag.kindDomain',
+    unknown: 'networkDiag.kindUnknown',
+  };
+
+  const ALLOWLIST_MATCH_KEYS = {
+    route: 'networkDiag.matchRoute',
+    domain_exact: 'networkDiag.matchDomainExact',
+    domain_suffix: 'networkDiag.matchDomainSuffix',
+    none: 'networkDiag.matchNone',
+  };
+
+  const ALLOWLIST_DECISION_SHORT_KEYS = {
+    tunnel: 'networkDiag.decisionTunnelShort',
+    nrpt_dns: 'networkDiag.decisionNrptShort',
+    direct: 'networkDiag.decisionDirectShort',
+  };
+
+  const ALLOWLIST_DECISION_KEYS = {
+    tunnel: 'networkDiag.decisionTunnel',
+    nrpt_dns: 'networkDiag.decisionNrpt',
+    direct: 'networkDiag.decisionDirect',
+  };
+
+  function networkStatusBadge(status) {
+    return NETWORK_STATUS_BADGES[status] || 'neutral';
+  }
+
+  function proxyEntryBadge(code) {
+    if (code === 'direct' || code === 'disabled') return 'ok';
+    if (code === 'configured') return 'accent';
+    if (code === 'incomplete' || code === 'timeout') return 'warn';
+    return 'err';
+  }
+
+  function setNetworkDiagMessage(kind, message) {
+    state.networkDiagMessage = message ? { kind: kind || 'error', message: String(message) } : null;
+    renderNetworkDiagMessage();
+  }
+
+  function renderNetworkDiagMessage() {
+    const node = $('network-diag-message');
+    if (!node) return;
+    const info = state.networkDiagMessage;
+    if (!info) {
+      node.className = 'alert hidden';
+      node.replaceChildren();
+      return;
+    }
+    node.className = 'alert ' + (info.kind || 'error');
+    node.textContent = info.message;
+  }
+
+  function setAllowlistTestMessage(kind, message) {
+    state.allowlistTestMessage = message ? { kind: kind || 'error', message: String(message) } : null;
+    renderAllowlistTestMessage();
+  }
+
+  function renderAllowlistTestMessage() {
+    const node = $('allowlist-test-message');
+    if (!node) return;
+    const info = state.allowlistTestMessage;
+    if (!info) {
+      node.className = 'alert hidden';
+      node.replaceChildren();
+      return;
+    }
+    node.className = 'alert ' + (info.kind || 'error');
+    node.textContent = info.message;
+  }
+
+  function updateNetworkDiagControls() {
+    const busy = Boolean(state.networkDiagBusy || state.networkDiagCopyBusy);
+    const runBtn = $('btn-network-diag-run');
+    const copyBtn = $('btn-network-diag-copy');
+    if (runBtn && runBtn.dataset.busy !== 'true') runBtn.disabled = busy;
+    if (copyBtn && copyBtn.dataset.busy !== 'true') {
+      const hasReport = Boolean(
+        state.networkDiagReport && state.networkDiagReport.report_text,
+      );
+      copyBtn.disabled = busy || !hasReport;
+    }
+  }
+
+  function renderNetworkDiagReport() {
+    const box = $('network-diag-results');
+    if (!box) return;
+    const report = state.networkDiagReport;
+    if (!report) {
+      box.classList.add('hidden');
+      box.replaceChildren();
+      return;
+    }
+    const stat = (labelKey, value) =>
+      el('div', { class: 'diagnostics-stat' }, [
+        el('span', { class: 'diagnostics-stat-label', text: t(labelKey) }),
+        el('strong', {
+          text:
+            value === null || value === undefined || value === ''
+              ? t('networkDiag.none')
+              : String(value),
+        }),
+      ]);
+
+    const targetParts = [];
+    if (report.target_input) targetParts.push(String(report.target_input));
+    if (report.target && String(report.target) !== String(report.target_input || '')) {
+      targetParts.push(String(report.target));
+    }
+    const targetText = targetParts.length ? targetParts.join(' -> ') : t('networkDiag.noTarget');
+
+    const children = [
+      el('div', { class: 'network-diag-section-head' }, [
+        el('h4', { text: t('networkDiag.summaryTitle') }),
+        el('span', {
+          class: 'badge ' + networkStatusBadge(report.connected ? 'ok' : 'info'),
+          text: phaseLabel(report.connection_phase || 'disconnected'),
+        }),
+      ]),
+      el('div', { class: 'diagnostics-grid' }, [
+        stat('networkDiag.connection', phaseLabel(report.connection_phase || 'disconnected')),
+        stat('networkDiag.activeProfile', report.active_profile),
+        stat('networkDiag.gateway', report.gateway),
+        stat('networkDiag.target', targetText),
+        stat('networkDiag.snapshotTime', formatTime(report.generated_at_ms)),
+      ]),
+    ];
+
+    const checks = Array.isArray(report.checks) ? report.checks : [];
+    const checkCards = checks.map((check) => {
+      const codeText = NETWORK_CODE_KEYS[check.code] ? t(NETWORK_CODE_KEYS[check.code]) : '';
+      const detail = check.detail ? String(check.detail) : '';
+      return el('div', { class: 'network-check' }, [
+        el('div', { class: 'network-check-head' }, [
+          el('strong', {
+            text: t(NETWORK_CHECK_LABEL_KEYS[check.id] || 'networkDiag.checkUnknown'),
+          }),
+          el('span', {
+            class: 'badge ' + networkStatusBadge(check.status),
+            text: NETWORK_STATUS_KEYS[check.status]
+              ? t(NETWORK_STATUS_KEYS[check.status])
+              : String(check.status || ''),
+          }),
+        ]),
+        el('div', { class: 'network-check-meta' }, [
+          el('span', {
+            text: t('networkDiag.checkTarget', {
+              target: check.target ? String(check.target) : t('networkDiag.none'),
+            }),
+          }),
+          el('span', {
+            text: t('networkDiag.checkTimeout', {
+              timeout: Number(check.timeout_ms) || 0,
+              elapsed: Number(check.duration_ms) || 0,
+            }),
+          }),
+        ]),
+        codeText ? el('p', { class: 'network-check-summary', text: codeText }) : null,
+        detail ? el('p', { class: 'network-check-detail', text: detail }) : null,
+      ]);
+    });
+    children.push(
+      el('section', { class: 'network-diag-block' }, [
+        el('h5', { text: t('networkDiag.checksTitle') }),
+        el('div', { class: 'network-check-list' }, checkCards),
+      ]),
+    );
+
+    const proxy = report.proxy || {};
+    const proxyEntries = Array.isArray(proxy.entries) ? proxy.entries : [];
+    const proxySummaryKey = PROXY_SUMMARY_KEYS[proxy.summary_code] || 'networkDiag.proxyNone';
+    const proxyChildren = [
+      el('div', { class: 'network-diag-section-head' }, [
+        el('h5', { text: t('networkDiag.proxyTitle') }),
+        el('span', {
+          class: 'badge ' + networkStatusBadge(proxy.status || 'info'),
+          text: NETWORK_STATUS_KEYS[proxy.status] ? t(NETWORK_STATUS_KEYS[proxy.status]) : String(proxy.status || ''),
+        }),
+      ]),
+      el('p', { class: 'network-proxy-summary', text: t(proxySummaryKey) }),
+    ];
+    if (proxy.detail) {
+      proxyChildren.push(el('p', { class: 'network-check-detail', text: String(proxy.detail) }));
+    }
+    if (proxy.local_proxy) {
+      proxyChildren.push(
+        el('p', { class: 'network-proxy-conflict', text: t('networkDiag.proxyConflictNote') }),
+      );
+    }
+    if (proxy.no_proxy) {
+      proxyChildren.push(
+        el('p', { class: 'network-proxy-meta' }, [
+          el('strong', { text: t('networkDiag.proxyNoProxy') + ': ' }),
+          el('span', { text: String(proxy.no_proxy) }),
+        ]),
+      );
+    }
+    if (proxyEntries.length) {
+      proxyChildren.push(
+        el(
+          'div',
+          { class: 'network-proxy-list' },
+          proxyEntries.map((entry) =>
+            el('div', { class: 'network-proxy-entry' }, [
+              el('div', { class: 'network-check-head' }, [
+                el('strong', { text: String(entry.name || entry.source || '') }),
+                el('span', {
+                  class: 'badge ' + proxyEntryBadge(entry.code),
+                  text: PROXY_ENTRY_KEYS[entry.code] ? t(PROXY_ENTRY_KEYS[entry.code]) : String(entry.code || ''),
+                }),
+              ]),
+              entry.local
+                ? el('span', { class: 'badge warn', text: t('networkDiag.proxyLocalBadge') })
+                : null,
+              entry.server
+                ? el('p', { class: 'network-proxy-meta' }, [
+                    el('strong', { text: t('networkDiag.proxyServer') + ': ' }),
+                    el('span', { text: String(entry.server) }),
+                  ])
+                : null,
+              entry.bypass
+                ? el('p', { class: 'network-proxy-meta' }, [
+                    el('strong', { text: t('networkDiag.proxyBypass') + ': ' }),
+                    el('span', { text: String(entry.bypass) }),
+                  ])
+                : null,
+              entry.auto_config
+                ? el('p', { class: 'network-proxy-meta' }, [
+                    el('strong', { text: t('networkDiag.proxyAutoConfig') + ': ' }),
+                    el('span', { text: String(entry.auto_config) }),
+                  ])
+                : null,
+              entry.detail
+                ? el('p', { class: 'network-check-detail', text: String(entry.detail) })
+                : null,
+            ]),
+          ),
+        ),
+      );
+    }
+    children.push(el('section', { class: 'network-diag-block' }, proxyChildren));
+
+    box.replaceChildren(...children);
+    box.classList.remove('hidden');
+  }
+
+  function renderDiagnosticsPanel() {
+    renderNetworkDiagMessage();
+    renderNetworkDiagReport();
+    updateNetworkDiagControls();
+    renderAllowlistTestMessage();
+    renderAllowlistTestResult();
+    updateAllowlistTestControls();
+  }
+
+  async function handleRunNetworkDiagnostics() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.networkDiagBusy || state.networkDiagCopyBusy) return;
+    const button = $('btn-network-diag-run');
+    const targetInput = $('network-diag-target');
+    const target = targetInput ? targetInput.value.trim() : '';
+    state.networkDiagBusy = true;
+    setNetworkDiagMessage(null, null);
+    setButtonBusy(button, true, t('networkDiag.running'));
+    updateNetworkDiagControls();
+    try {
+      const report = await invoke('run_network_diagnostics', {
+        target: target || null,
+      });
+      state.networkDiagReport = report || null;
+      renderNetworkDiagReport();
+    } catch (err) {
+      state.networkDiagReport = null;
+      const message = t('networkDiag.runFailed', { err: errMessage(err) });
+      setNetworkDiagMessage('error', message);
+      toast('error', message);
+      renderNetworkDiagReport();
+    } finally {
+      state.networkDiagBusy = false;
+      setButtonBusy(button, false);
+      updateNetworkDiagControls();
+    }
+  }
+
+  async function writeTextToClipboard(text) {
+    const nav = window.navigator;
+    if (nav && nav.clipboard && typeof nav.clipboard.writeText === 'function') {
+      try {
+        await nav.clipboard.writeText(text);
+        return;
+      } catch (_err) {
+        /* fallback ke textarea + execCommand */
+      }
+    }
+    const area = document.createElement('textarea');
+    area.value = text;
+    area.setAttribute('readonly', '');
+    area.style.position = 'fixed';
+    area.style.top = '-1000px';
+    area.style.opacity = '0';
+    document.body.appendChild(area);
+    let ok = false;
+    try {
+      area.focus();
+      area.select();
+      ok = Boolean(document.execCommand && document.execCommand('copy'));
+    } catch (_err) {
+      ok = false;
+    }
+    area.remove();
+    if (!ok) throw new Error(t('networkDiag.copyUnavailable'));
+  }
+
+  async function handleCopyNetworkReport() {
+    const report = state.networkDiagReport;
+    if (!report || !report.report_text) {
+      setNetworkDiagMessage('error', t('networkDiag.copyNoReport'));
+      return;
+    }
+    if (state.networkDiagBusy || state.networkDiagCopyBusy) return;
+    const button = $('btn-network-diag-copy');
+    state.networkDiagCopyBusy = true;
+    setButtonBusy(button, true, t('networkDiag.copying'));
+    updateNetworkDiagControls();
+    try {
+      await writeTextToClipboard(String(report.report_text));
+      const message = t('networkDiag.copied');
+      setNetworkDiagMessage('success', message);
+      toast('success', message);
+    } catch (err) {
+      const message = t('networkDiag.copyFailed', { err: errMessage(err) });
+      setNetworkDiagMessage('error', message);
+      toast('error', message);
+    } finally {
+      state.networkDiagCopyBusy = false;
+      setButtonBusy(button, false);
+      updateNetworkDiagControls();
+    }
+  }
+
+  function updateAllowlistTestControls() {
+    const button = $('btn-allowlist-test');
+    if (button && button.dataset.busy !== 'true') button.disabled = Boolean(state.allowlistTestBusy);
+  }
+
+  function renderAllowlistTestResult() {
+    const box = $('allowlist-test-result');
+    if (!box) return;
+    const result = state.allowlistTestResult;
+    if (!result) {
+      box.classList.add('hidden');
+      box.replaceChildren();
+      return;
+    }
+    const children = [];
+    if (!result.valid) {
+      children.push(
+        el('div', { class: 'network-diag-section-head' }, [
+          el('h4', { text: t('networkDiag.allowResultTitle') }),
+          el('span', { class: 'badge err', text: t('networkDiag.invalidResult') }),
+        ]),
+      );
+      children.push(
+        el('p', { class: 'network-check-detail', text: result.error || t('networkDiag.invalidResult') }),
+      );
+      if (result.input) {
+        children.push(
+          el('p', { class: 'network-proxy-meta', text: String(result.input) }),
+        );
+      }
+      box.replaceChildren(...children);
+      box.classList.remove('hidden');
+      return;
+    }
+    const matchedRules = Array.isArray(result.matched_rules) ? result.matched_rules : [];
+    const decision = String(result.decision || 'direct');
+    const stat = (labelKey, value) =>
+      el('div', { class: 'diagnostics-stat' }, [
+        el('span', { class: 'diagnostics-stat-label', text: t(labelKey) }),
+        el('strong', { text: value }),
+      ]);
+    children.push(
+      el('div', { class: 'network-diag-section-head' }, [
+        el('h4', { text: t('networkDiag.allowResultTitle') }),
+        el('span', {
+          class: 'badge ' + (result.matched ? 'ok' : 'neutral'),
+          text: result.matched ? t('networkDiag.matched') : t('networkDiag.notMatched'),
+        }),
+      ]),
+      el('p', { class: 'network-proxy-meta' }, [
+        el('strong', { text: t('networkDiag.target') + ': ' }),
+        el('span', { text: String(result.input || '') }),
+      ]),
+      el('div', { class: 'diagnostics-grid' }, [
+        stat(
+          'networkDiag.kindLabel',
+          t(ALLOWLIST_KIND_KEYS[result.kind] || 'networkDiag.kindUnknown'),
+        ),
+        stat('networkDiag.normalized', String(result.normalized || t('networkDiag.none'))),
+        stat('networkDiag.matched', result.matched ? t('networkDiag.yes') : t('networkDiag.no')),
+        stat('networkDiag.vpnScope', result.via_vpn ? t('networkDiag.yes') : t('networkDiag.no')),
+        stat(
+          'networkDiag.matchType',
+          t(ALLOWLIST_MATCH_KEYS[result.match_type] || 'networkDiag.matchNone'),
+        ),
+        stat(
+          'networkDiag.decision',
+          t(ALLOWLIST_DECISION_SHORT_KEYS[decision] || 'networkDiag.decisionDirectShort'),
+        ),
+      ]),
+    );
+    const rulesBlock = el('div', { class: 'allowlist-match-rules' }, [
+      el('span', {
+        class: 'diagnostics-stat-label',
+        text: t(matchedRules.length > 1 ? 'networkDiag.matchedRules' : 'networkDiag.matchedRule'),
+      }),
+      matchedRules.length
+        ? el(
+            'ul',
+            { class: 'backup-file-list' },
+            matchedRules.map((rule) => el('li', { text: String(rule) })),
+          )
+        : el('p', { class: 'hint', text: t('networkDiag.noMatchedRule') }),
+    ]);
+    children.push(rulesBlock);
+    children.push(
+      el('p', {
+        class: 'allowlist-decision-note' + (result.matched ? ' is-vpn' : ''),
+        text: t(ALLOWLIST_DECISION_KEYS[decision] || 'networkDiag.decisionDirect'),
+      }),
+    );
+    box.replaceChildren(...children);
+    box.classList.remove('hidden');
+  }
+
+  async function handleTestAllowlist() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.allowlistTestBusy) return;
+    const input = $('allowlist-test-input');
+    const target = input ? input.value.trim() : '';
+    if (!target) {
+      state.allowlistTestResult = null;
+      const message = t('networkDiag.allowEmpty');
+      setAllowlistTestMessage('warning', message);
+      renderAllowlistTestResult();
+      return;
+    }
+    const button = $('btn-allowlist-test');
+    state.allowlistTestBusy = true;
+    setAllowlistTestMessage(null, null);
+    setButtonBusy(button, true, t('networkDiag.allowTesting'));
+    updateAllowlistTestControls();
+    try {
+      const result = await invoke('test_allowlist_target', { target });
+      state.allowlistTestResult = result || null;
+      renderAllowlistTestResult();
+    } catch (err) {
+      state.allowlistTestResult = null;
+      const message = t('networkDiag.allowTestFailed', { err: errMessage(err) });
+      setAllowlistTestMessage('error', message);
+      toast('error', message);
+      renderAllowlistTestResult();
+    } finally {
+      state.allowlistTestBusy = false;
+      setButtonBusy(button, false);
+      updateAllowlistTestControls();
+    }
+  }
+
   /* ------------------------------------------------------------- event wiring */
 
   function bindEvents() {
@@ -3881,6 +4440,23 @@
     $('btn-diagnostics-preview').addEventListener('click', handlePreviewDiagnostics);
     $('btn-diagnostics-export').addEventListener('click', handleExportDiagnostics);
 
+    // Network diagnostics & allowlist tester
+    $('btn-network-diag-run').addEventListener('click', handleRunNetworkDiagnostics);
+    $('btn-network-diag-copy').addEventListener('click', handleCopyNetworkReport);
+    $('btn-allowlist-test').addEventListener('click', handleTestAllowlist);
+    $('network-diag-target').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        handleRunNetworkDiagnostics();
+      }
+    });
+    $('allowlist-test-input').addEventListener('keydown', (event) => {
+      if (event.key === 'Enter') {
+        event.preventDefault();
+        handleTestAllowlist();
+      }
+    });
+
     // Escape menutup modal yang dapat dibatalkan (bukan prompt verifikasi)
     document.addEventListener('keydown', (event) => {
       if (event.key !== 'Escape') return;
@@ -3965,6 +4541,7 @@
     renderSettingsLanguageField();
     renderLogs();
     renderDiagnosticsUI();
+    renderDiagnosticsPanel();
     updateNavLogDot();
     syncPromptModal();
     $('nav-profile-count').textContent = String(state.profiles.length);
@@ -4019,6 +4596,7 @@
     renderBackupUI();
     renderLogs();
     renderDiagnosticsUI();
+    renderDiagnosticsPanel();
     updateNavLogDot();
     syncPromptModal();
     $('nav-profile-count').textContent = String(state.profiles.length);

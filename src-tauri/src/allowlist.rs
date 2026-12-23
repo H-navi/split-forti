@@ -6,6 +6,7 @@
 
 use base64::engine::general_purpose::STANDARD as BASE64;
 use base64::Engine;
+use serde::{Deserialize, Serialize};
 use std::net::Ipv4Addr;
 use std::path::Path;
 use url::{Host, Url};
@@ -257,6 +258,178 @@ fn ellipsize(s: &str) -> String {
 enum ParsedEntry {
     Route(Ipv4Net),
     Domain(String),
+}
+
+/// Target yang sudah dinormalisasi dengan parser allowlist yang sama.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum AllowlistTarget {
+    Route(Ipv4Net),
+    Domain(String),
+}
+
+impl AllowlistTarget {
+    pub fn kind(&self) -> &'static str {
+        match self {
+            Self::Route(_) => "ipv4",
+            Self::Domain(_) => "domain",
+        }
+    }
+
+    pub fn normalized(&self) -> String {
+        match self {
+            Self::Route(net) => net.cidr(),
+            Self::Domain(domain) => domain.clone(),
+        }
+    }
+}
+
+/// Normalisasi target IP/domain/URL dengan parser yang sama dengan allowlist.
+pub fn parse_allowlist_target(raw: &str) -> Result<AllowlistTarget, String> {
+    let entry = raw.trim();
+    if entry.is_empty() {
+        return Err("Target wajib diisi (IP, domain, atau URL)".into());
+    }
+    match parse_allowlist_entry(entry)? {
+        ParsedEntry::Route(net) => Ok(AllowlistTarget::Route(net)),
+        ParsedEntry::Domain(domain) => Ok(AllowlistTarget::Domain(domain)),
+    }
+}
+
+/// Hasil tes allowlist untuk satu IP/domain/URL.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AllowlistTestResult {
+    pub input: String,
+    pub valid: bool,
+    pub error: Option<String>,
+    /// `ipv4`, `domain`, atau `unknown` bila input tidak valid.
+    pub kind: String,
+    /// Bentuk kanonik (CIDR IPv4 atau domain/NRPT namespace).
+    pub normalized: String,
+    pub matched: bool,
+    pub via_vpn: bool,
+    /// `route`, `domain_exact`, `domain_suffix`, atau `none`.
+    pub match_type: String,
+    /// `tunnel`, `nrpt_dns`, atau `direct`.
+    pub decision: String,
+    pub matched_rule: Option<String>,
+    pub matched_rules: Vec<String>,
+}
+
+impl AllowlistTestResult {
+    fn invalid(input: &str, kind: &str, normalized: &str, error: String) -> Self {
+        Self {
+            input: input.to_string(),
+            valid: false,
+            error: Some(error),
+            kind: kind.to_string(),
+            normalized: normalized.to_string(),
+            matched: false,
+            via_vpn: false,
+            match_type: "none".into(),
+            decision: "direct".into(),
+            matched_rule: None,
+            matched_rules: Vec::new(),
+        }
+    }
+}
+
+fn networks_overlap(a: Ipv4Net, b: Ipv4Net) -> bool {
+    a.contains(b.addr()) || b.contains(a.addr())
+}
+
+fn domain_rule_matches(rule: &str, target: &str) -> bool {
+    let target_host = target.strip_prefix('.').unwrap_or(target);
+    if let Some(suffix) = rule.strip_prefix('.') {
+        target_host == suffix || target_host.ends_with(&format!(".{suffix}"))
+    } else {
+        target == rule
+    }
+}
+
+/// Uji apakah target IP/domain/URL cocok dengan allowlist global dan apakah
+/// akan lewat VPN. Memakai parser dan normalisasi yang sama dengan koneksi.
+pub fn test_allowlist_target(allowlist: &AllowlistPreview, target: &str) -> AllowlistTestResult {
+    let raw = target.trim();
+    let parsed = match parse_allowlist_target(raw) {
+        Ok(parsed) => parsed,
+        Err(error) => return AllowlistTestResult::invalid(raw, "unknown", "", error),
+    };
+    let kind = parsed.kind();
+    let normalized = parsed.normalized();
+    let effective = match connect_allowlist(allowlist) {
+        Ok(effective) => effective,
+        Err(error) => {
+            return AllowlistTestResult::invalid(
+                raw,
+                kind,
+                &normalized,
+                format!("Allowlist tidak valid: {error}"),
+            );
+        }
+    };
+
+    let mut matched_rules: Vec<String> = Vec::new();
+    let mut exact_domain_match = false;
+    let mut suffix_domain_match = false;
+    let match_type = match &parsed {
+        AllowlistTarget::Route(target_net) => {
+            for rule in &effective.routes {
+                if networks_overlap(*rule, *target_net) {
+                    matched_rules.push(rule.cidr());
+                }
+            }
+            if matched_rules.is_empty() {
+                "none"
+            } else {
+                "route"
+            }
+        }
+        AllowlistTarget::Domain(domain) => {
+            // Aturan exact ditampilkan lebih dulu karena lebih spesifik.
+            for rule in &effective.domains {
+                if !rule.starts_with('.') && domain_rule_matches(rule, domain) {
+                    exact_domain_match = true;
+                    matched_rules.push(rule.clone());
+                }
+            }
+            for rule in &effective.domains {
+                if rule.starts_with('.') && domain_rule_matches(rule, domain) {
+                    suffix_domain_match = true;
+                    matched_rules.push(rule.clone());
+                }
+            }
+            if exact_domain_match {
+                "domain_exact"
+            } else if suffix_domain_match {
+                "domain_suffix"
+            } else {
+                "none"
+            }
+        }
+    };
+
+    let matched = !matched_rules.is_empty();
+    let decision = if !matched {
+        "direct"
+    } else if kind == "ipv4" {
+        "tunnel"
+    } else {
+        "nrpt_dns"
+    };
+
+    AllowlistTestResult {
+        input: raw.to_string(),
+        valid: true,
+        error: None,
+        kind: kind.to_string(),
+        normalized,
+        matched,
+        via_vpn: matched,
+        match_type: match_type.to_string(),
+        decision: decision.to_string(),
+        matched_rule: matched_rules.first().cloned(),
+        matched_rules,
+    }
 }
 
 fn parse_allowlist_entry(raw: &str) -> Result<ParsedEntry, String> {
@@ -1097,5 +1270,152 @@ mod tests {
             assert_eq!(de, proto);
         }
         assert!(crate::models::VpnProtocol::parse("openvpn").is_err());
+    }
+
+    fn matcher_allowlist() -> AllowlistPreview {
+        AllowlistPreview {
+            routes: vec![
+                "10.0.0.0/8".into(),
+                "192.168.0.0/16".into(),
+                "172.16.5.0/24".into(),
+            ],
+            domains: vec![
+                "gitlab.example.co.id".into(),
+                ".example.co.id".into(),
+                "*.corp.local".into(),
+            ],
+            errors: Vec::new(),
+        }
+    }
+
+    #[test]
+    fn allowlist_test_matches_wildcard_and_cidr_targets() {
+        let allow = matcher_allowlist();
+        let by_cidr = test_allowlist_target(&allow, "10.1.2.3");
+        assert!(by_cidr.valid);
+        assert_eq!(by_cidr.kind, "ipv4");
+        assert_eq!(by_cidr.normalized, "10.1.2.3/32");
+        assert!(by_cidr.matched);
+        assert!(by_cidr.via_vpn);
+        assert_eq!(by_cidr.match_type, "route");
+        assert_eq!(by_cidr.decision, "tunnel");
+        assert_eq!(by_cidr.matched_rule.as_deref(), Some("10.0.0.0/8"));
+        assert_eq!(by_cidr.matched_rules, vec!["10.0.0.0/8"]);
+
+        let wildcard = AllowlistPreview {
+            routes: vec!["10.*".into(), "192.168.*".into()],
+            domains: Vec::new(),
+            errors: Vec::new(),
+        };
+        let matched = test_allowlist_target(&wildcard, "10.4.5.6:8443");
+        assert!(matched.matched);
+        assert_eq!(matched.matched_rule.as_deref(), Some("10.0.0.0/8"));
+        let matched = test_allowlist_target(&wildcard, "192.168.99.1");
+        assert!(matched.matched);
+        assert_eq!(matched.matched_rule.as_deref(), Some("192.168.0.0/16"));
+        let direct = test_allowlist_target(&wildcard, "192.169.0.1");
+        assert!(direct.valid);
+        assert!(!direct.matched);
+        assert!(!direct.via_vpn);
+        assert_eq!(direct.match_type, "none");
+        assert_eq!(direct.decision, "direct");
+        assert!(direct.matched_rule.is_none());
+
+        let overlap = test_allowlist_target(&allow, "10.9.8.0/16");
+        assert!(overlap.matched);
+        assert_eq!(overlap.normalized, "10.9.0.0/16");
+        assert_eq!(overlap.matched_rule.as_deref(), Some("10.0.0.0/8"));
+    }
+
+    #[test]
+    fn allowlist_test_matches_exact_and_suffix_domains_and_urls() {
+        let allow = matcher_allowlist();
+
+        let exact = test_allowlist_target(&allow, "https://GitLab.Example.co.id:8443/path?q=1#frag");
+        assert!(exact.valid);
+        assert_eq!(exact.kind, "domain");
+        assert_eq!(exact.normalized, "gitlab.example.co.id");
+        assert!(exact.matched);
+        assert!(exact.via_vpn);
+        assert_eq!(exact.match_type, "domain_exact");
+        assert_eq!(exact.decision, "nrpt_dns");
+        assert_eq!(exact.matched_rule.as_deref(), Some("gitlab.example.co.id"));
+        assert_eq!(
+            exact.matched_rules,
+            vec!["gitlab.example.co.id", ".example.co.id"]
+        );
+
+        let suffix = test_allowlist_target(&allow, "api.example.co.id");
+        assert_eq!(suffix.match_type, "domain_suffix");
+        assert_eq!(suffix.matched_rule.as_deref(), Some(".example.co.id"));
+        assert_eq!(suffix.decision, "nrpt_dns");
+
+        let apex = test_allowlist_target(&allow, "example.co.id");
+        assert!(apex.matched);
+        assert_eq!(apex.match_type, "domain_suffix");
+
+        let wildcard = test_allowlist_target(&allow, "git.corp.local");
+        assert!(wildcard.matched);
+        assert_eq!(wildcard.match_type, "domain_suffix");
+        assert_eq!(wildcard.matched_rule.as_deref(), Some(".corp.local"));
+
+        let other = test_allowlist_target(&allow, "example.com");
+        assert!(other.valid);
+        assert!(!other.matched);
+        assert_eq!(other.decision, "direct");
+
+        let bare_exact = test_allowlist_target(&allow, "gitlab.example.co.id:443");
+        assert!(bare_exact.matched);
+        assert_eq!(bare_exact.match_type, "domain_exact");
+    }
+
+    #[test]
+    fn allowlist_test_accepts_url_ip_and_wildcard_rules() {
+        let wildcard = AllowlistPreview {
+            routes: vec!["10.20.*".into()],
+            domains: vec![],
+            errors: vec![],
+        };
+        let url_ip = test_allowlist_target(&wildcard, "https://10.20.30.40:8443/login");
+        assert!(url_ip.valid);
+        assert_eq!(url_ip.kind, "ipv4");
+        assert_eq!(url_ip.normalized, "10.20.30.40/32");
+        assert!(url_ip.matched);
+        assert_eq!(url_ip.matched_rule.as_deref(), Some("10.20.0.0/16"));
+        assert_eq!(url_ip.decision, "tunnel");
+
+        // URL dengan skema non-khusus tetap mem-parse IPv4 sebagai route.
+        let ssh_ip = test_allowlist_target(&wildcard, "ssh://10.20.30.41/x");
+        assert!(ssh_ip.matched);
+        assert_eq!(ssh_ip.normalized, "10.20.30.41/32");
+    }
+
+    #[test]
+    fn allowlist_test_rejects_invalid_targets_and_handles_empty_allowlist() {
+        let allow = matcher_allowlist();
+        for bad in ["", "2001:db8::1", "https://[2001:db8::1]/", "bad host", "999.1.1.1"] {
+            let result = test_allowlist_target(&allow, bad);
+            assert!(!result.valid, "seharusnya tidak valid: {bad}");
+            assert!(!result.matched);
+            assert!(!result.via_vpn);
+            assert_eq!(result.kind, "unknown");
+            assert_eq!(result.decision, "direct");
+            assert!(result.error.is_some());
+        }
+
+        let empty = AllowlistPreview::default();
+        let none = test_allowlist_target(&empty, "10.1.2.3");
+        assert!(none.valid);
+        assert!(!none.matched);
+        assert_eq!(none.decision, "direct");
+
+        let invalid_allow = AllowlistPreview {
+            routes: vec!["10.0.0.0/33".into()],
+            domains: vec![],
+            errors: vec![],
+        };
+        let result = test_allowlist_target(&invalid_allow, "10.1.2.3");
+        assert!(!result.valid);
+        assert!(result.error.unwrap_or_default().contains("Allowlist"));
     }
 }

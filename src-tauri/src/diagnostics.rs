@@ -19,6 +19,7 @@ use crate::models::{
     AllowlistPreview, AppInfo, ConnectionPhase, ConnectionStep, LogEntry, PromptKind,
     ReconnectPhase, VpnStatus,
 };
+use crate::netdiag::NetworkDiagnosticsReport;
 use crate::runtime_info::RuntimeInfo;
 use crate::update;
 
@@ -107,6 +108,7 @@ pub struct DiagnosticsInput<'a> {
     pub runtime_info: Option<&'a RuntimeInfo>,
     pub active_routes: &'a [String],
     pub system: &'a SystemNetworkSnapshot,
+    pub network: Option<&'a NetworkDiagnosticsReport>,
     pub distribution_mode: String,
     pub generated_at_ms: u64,
 }
@@ -699,6 +701,18 @@ fn section_allowlist(input: &DiagnosticsInput<'_>) -> Section {
     Section::from_lines("allowlist", "Global Allowlist", lines)
 }
 
+fn section_network(input: &DiagnosticsInput<'_>) -> Section {
+    let lines = match input.network {
+        Some(report) => report
+            .report_text
+            .lines()
+            .map(str::to_string)
+            .collect::<Vec<_>>(),
+        None => vec!["(network diagnostics not collected)".into()],
+    };
+    Section::from_lines("network", "Network Diagnostics", lines)
+}
+
 fn section_logs(input: &DiagnosticsInput<'_>) -> Section {
     let mut lines = vec![format!("Entries: {}", input.logs.len())];
     if input.logs.is_empty() {
@@ -718,6 +732,7 @@ pub fn build_diagnostics_bundle(input: DiagnosticsInput<'_>) -> DiagnosticsBundl
         section_routes(&input),
         section_nrpt(&input),
         section_allowlist(&input),
+        section_network(&input),
         section_logs(&input),
     ];
 
@@ -1149,6 +1164,7 @@ mod tests {
             runtime_info: Some(&runtime),
             active_routes: &active_routes,
             system: &system,
+            network: None,
             distribution_mode: "portable".into(),
             generated_at_ms: 42,
         });
@@ -1163,7 +1179,7 @@ mod tests {
         assert_eq!(bundle.summary.log_entries, 2);
         assert!(bundle.summary.system_probe_available);
         assert!(bundle.summary.redaction_count >= 5);
-        assert_eq!(bundle.summary.sections.len(), 7);
+        assert_eq!(bundle.summary.sections.len(), 8);
         assert_eq!(
             bundle
                 .summary
@@ -1178,6 +1194,7 @@ mod tests {
                 "routes",
                 "nrpt",
                 "allowlist",
+                "network",
                 "logs"
             ]
         );

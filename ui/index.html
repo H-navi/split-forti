@@ -384,6 +384,64 @@
           </div>
           <div class="log-console" id="log-console" role="log" aria-live="off"></div>
         </div>
+        <div class="card network-diag-card" id="network-diag-card">
+          <div class="diagnostics-head">
+            <div>
+              <h3 class="card-title" data-i18n="networkDiag.title">Network Diagnostics</h3>
+              <p class="hint" data-i18n="networkDiag.intro">Read-only checks with explicit timeouts for gateway TCP connectivity, VPN adapter status, route to host, NRPT/internal DNS, domain resolution, and proxy conflicts. Safe to run while the VPN is disconnected.</p>
+            </div>
+            <div class="diagnostics-actions">
+              <button type="button" class="btn ghost" id="btn-network-diag-copy" data-i18n="networkDiag.copyReport" disabled>Copy Report</button>
+              <button type="button" class="btn primary" id="btn-network-diag-run" data-i18n="networkDiag.run">Run Diagnostics</button>
+            </div>
+          </div>
+          <div class="network-diag-toolbar">
+            <div class="field grow">
+              <label for="network-diag-target" data-i18n="networkDiag.targetLabel">Optional target for route and DNS checks (IP, domain, or URL)</label>
+              <input
+                type="text"
+                id="network-diag-target"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="10.1.2.3, gitlab.corp.local, https://intranet.example.co.id/page"
+                aria-label="Diagnostics target"
+                data-i18n-placeholder="networkDiag.targetPlaceholder"
+                data-i18n-aria-label="networkDiag.targetAria"
+              />
+            </div>
+          </div>
+          <p class="hint" data-i18n="networkDiag.readOnlyNote">This panel never changes routes, DNS, NRPT rules, proxy settings, or any other system configuration.</p>
+          <div id="network-diag-message" class="alert hidden" role="alert"></div>
+          <div id="network-diag-results" class="network-diag-results hidden"></div>
+          <div class="allowlist-test-section">
+            <div class="diagnostics-head">
+              <div>
+                <h4 class="card-title" data-i18n="networkDiag.allowTitle">Allowlist Tester</h4>
+                <p class="hint" data-i18n="networkDiag.allowIntro">Test an IP, domain, or URL against the global allowlist using the same parser and routing rules as Connect.</p>
+              </div>
+              <div class="diagnostics-actions">
+                <button type="button" class="btn ghost" id="btn-allowlist-test" data-i18n="networkDiag.allowTest">Test Allowlist</button>
+              </div>
+            </div>
+            <div class="network-diag-toolbar">
+              <div class="field grow">
+                <label for="allowlist-test-input" data-i18n="networkDiag.allowLabel">IP, domain, or URL to test</label>
+                <input
+                  type="text"
+                  id="allowlist-test-input"
+                  autocomplete="off"
+                  spellcheck="false"
+                  placeholder="10.1.2.3, *.corp.local, https://gitlab.corp.local/path"
+                  aria-label="Allowlist test target"
+                  data-i18n-placeholder="networkDiag.allowPlaceholder"
+                  data-i18n-aria-label="networkDiag.allowAria"
+                />
+              </div>
+            </div>
+            <div id="allowlist-test-message" class="alert hidden" role="alert"></div>
+            <div id="allowlist-test-result" class="allowlist-test-result hidden"></div>
+          </div>
+        </div>
         <div class="card diagnostics-card">
           <div class="diagnostics-head">
             <div>

@@ -13,6 +13,7 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::allowlist::{
     build_openconnect_args, normalize_profile, parse_allowlist_text, validate_for_connect,
+    AllowlistTestResult,
 };
 use crate::backup::{
     self, BackupExport, BackupImportMode, BackupImportResult, BackupPreview,
@@ -21,6 +22,7 @@ use crate::credentials::CredentialStore;
 use crate::diagnostics::{
     self, DiagnosticsBundle, DiagnosticsInput, LogExport, SystemNetworkSnapshot,
 };
+use crate::netdiag::{self, NetworkDiagnosticsContext, NetworkDiagnosticsReport};
 use crate::engine::{SessionSpec, StatusObserver, VpnEngine};
 use crate::importers::{parse_import_all_with, parse_import_with, ImportOptions};
 use crate::models::{
@@ -1434,6 +1436,44 @@ impl AppState {
         )
     }
 
+    fn active_or_last_profile(&self) -> Option<VpnProfile> {
+        let active_id = self.engine.status().active_profile_id;
+        let profile_id = match active_id {
+            Some(id) => id,
+            None => self.lock_settings().settings().last_profile_id.clone()?,
+        };
+        let store = self.lock_profiles();
+        store.get(&profile_id).cloned()
+    }
+
+    fn network_diagnostics_for(
+        &self,
+        status: &VpnStatus,
+        allowlist: &AllowlistPreview,
+        target: Option<&str>,
+    ) -> NetworkDiagnosticsReport {
+        let profile = self.active_or_last_profile();
+        let context = NetworkDiagnosticsContext {
+            status,
+            allowlist,
+            gateway: profile.as_ref().map(|item| item.gateway.as_str()),
+            profile_name: profile.as_ref().map(|item| item.name.as_str()),
+        };
+        netdiag::collect_network_diagnostics(&context, target, diagnostics::now_ms())
+    }
+
+    /// Jalankan panel diagnostik jaringan read-only untuk target opsional.
+    pub fn run_network_diagnostics(&self, target: Option<&str>) -> NetworkDiagnosticsReport {
+        let status = self.status();
+        let allowlist = self.allowlist();
+        self.network_diagnostics_for(&status, &allowlist, target)
+    }
+
+    /// Uji target allowlist dengan parser yang sama dengan koneksi.
+    pub fn test_allowlist_target(&self, target: &str) -> AllowlistTestResult {
+        crate::allowlist::test_allowlist_target(&self.allowlist(), target)
+    }
+
     /// Rakit paket diagnostics dari snapshot state saat ini (tanpa mengubah
     /// state engine atau konfigurasi jaringan).
     pub fn build_diagnostics_bundle(
@@ -1450,6 +1490,7 @@ impl AppState {
         let status = self.status();
         let allowlist = self.allowlist();
         let logs = self.get_logs();
+        let network = self.network_diagnostics_for(&status, &allowlist, None);
         diagnostics::build_diagnostics_bundle(DiagnosticsInput {
             app_info: &app_info,
             status: &status,
@@ -1458,6 +1499,7 @@ impl AppState {
             runtime_info: runtime_info.as_ref(),
             active_routes: &active_routes,
             system,
+            network: Some(&network),
             distribution_mode: diagnostics::current_distribution_mode(),
             generated_at_ms: diagnostics::now_ms(),
         })
@@ -3498,6 +3540,98 @@ set-routes = 1
         assert_eq!(h.state.status(), before_status);
         assert_eq!(h.state.allowlist(), before_allowlist);
         assert_eq!(h.state.list_profiles(), before_profiles);
+    }
+
+    #[test]
+    fn network_diagnostics_and_allowlist_tester_are_read_only_and_in_bundle() {
+        let h = Harness::new(true, false);
+        h.state
+            .save_profile(h.draft("Kantor", "vpn.example.com:443"), None, true)
+            .unwrap();
+        h.state
+            .set_allowlist("10.0.0.0/8\n.corp.local\n")
+            .unwrap();
+
+        let before_status = h.state.status();
+        let before_allowlist = h.state.allowlist();
+        let before_profiles = h.state.list_profiles();
+        let before_settings = h.state.settings();
+
+        let report = h
+            .state
+            .run_network_diagnostics(Some("https://gitlab.corp.local/path"));
+        let ids: Vec<&str> = report.checks.iter().map(|check| check.id.as_str()).collect();
+        assert_eq!(
+            ids,
+            vec![
+                "gateway_tcp",
+                "vpn_adapter",
+                "route_to_host",
+                "nrpt_dns",
+                "domain_resolution"
+            ]
+        );
+        for check in &report.checks {
+            assert!(
+                check.timeout_ms > 0,
+                "check {} memiliki timeout eksplisit",
+                check.id
+            );
+        }
+        assert_eq!(
+            report.target_input.as_deref(),
+            Some("https://gitlab.corp.local/path")
+        );
+        assert_eq!(report.target.as_deref(), Some("gitlab.corp.local"));
+        let embedded = report
+            .allowlist_test
+            .as_ref()
+            .expect("laporan memuat hasil tes allowlist");
+        assert!(embedded.valid && embedded.matched && embedded.via_vpn);
+        assert_eq!(embedded.decision, "nrpt_dns");
+        assert!(embedded
+            .matched_rules
+            .iter()
+            .any(|rule| rule == ".corp.local"));
+        assert!(report.report_text.contains("Allowlist test:"));
+        assert!(report.report_text.contains("timeout="));
+        assert!(report.report_text.contains("Proxy:"));
+
+        let ip_result = h.state.test_allowlist_target("10.2.3.4");
+        assert!(ip_result.valid && ip_result.matched && ip_result.via_vpn);
+        assert_eq!(ip_result.decision, "tunnel");
+        assert_eq!(ip_result.match_type, "route");
+        assert_eq!(ip_result.matched_rule.as_deref(), Some("10.0.0.0/8"));
+        assert!(ip_result.matched_rules.iter().any(|rule| rule == "10.0.0.0/8"));
+
+        let invalid = h.state.test_allowlist_target("bukan target!");
+        assert!(!invalid.valid);
+        assert!(invalid.error.is_some());
+
+        let system = SystemNetworkSnapshot {
+            adapter: "SplitFortiVPN Up".into(),
+            routes: "10.0.0.0/8 via SplitFortiVPN".into(),
+            nrpt: ".corp.local -> 10.1.8.28".into(),
+        };
+        let bundle = h.state.build_diagnostics_bundle(&system);
+        assert_eq!(bundle.summary.sections.len(), 8);
+        assert!(
+            bundle
+                .summary
+                .sections
+                .iter()
+                .any(|section| section.id == "network"),
+            "bundle harus memuat bagian network"
+        );
+        assert!(bundle.content.contains("[Network Diagnostics]"));
+        assert!(bundle.content.contains("gateway_tcp"));
+        assert!(bundle.content.contains("Proxy:"));
+
+        // Diagnostik jaringan dan tes allowlist tidak mengubah state apa pun.
+        assert_eq!(h.state.status(), before_status);
+        assert_eq!(h.state.allowlist(), before_allowlist);
+        assert_eq!(h.state.list_profiles(), before_profiles);
+        assert_eq!(h.state.settings(), before_settings);
     }
 
     #[test]
