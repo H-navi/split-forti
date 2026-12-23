@@ -456,6 +456,38 @@
             <button type="submit" class="btn primary" id="btn-settings-save" data-i18n="settings.save">Save Settings</button>
           </div>
         </form>
+
+        <section class="card editor-form settings-form" id="backup-section">
+          <h3 class="card-title" data-i18n="backup.sectionTitle">Backup &amp; Restore</h3>
+          <p class="hint" data-i18n="backup.intro">Export profiles, the global allowlist, and relevant app settings to a versioned JSON file. Passwords, TOTP secrets, tokens, and Windows Credential Manager data are never exported.</p>
+          <div class="backup-row">
+            <button type="button" class="btn primary" id="btn-backup-export" data-i18n="backup.export">Export Backup</button>
+            <span class="hint" id="backup-export-status"></span>
+          </div>
+          <div class="backup-divider"></div>
+          <div class="backup-import-grid">
+            <div class="backup-row">
+              <label class="btn ghost file-btn">
+                <input type="file" id="backup-file" accept=".json,application/json" />
+                <span data-i18n="backup.chooseFile">Choose Backup File</span>
+              </label>
+              <span class="hint" id="backup-file-name" data-i18n="backup.noFile">No backup file selected.</span>
+            </div>
+            <div class="field backup-mode-field">
+              <label for="backup-mode" data-i18n="backup.modeLabel">Import Mode</label>
+              <select id="backup-mode">
+                <option value="merge" data-i18n="backup.modeMerge">Merge — keep existing profiles and allowlist entries</option>
+                <option value="replace" data-i18n="backup.modeReplace">Replace — back up old files, then replace all data</option>
+              </select>
+            </div>
+            <div class="backup-actions">
+              <button type="button" class="btn" id="btn-backup-preview" data-i18n="backup.preview" disabled>Preview Backup</button>
+              <button type="button" class="btn primary" id="btn-backup-import" data-i18n="backup.import" disabled>Import Backup</button>
+            </div>
+          </div>
+          <div id="backup-message" class="alert hidden" role="alert"></div>
+          <div id="backup-preview" class="backup-result hidden"></div>
+        </section>
       </section>
     </main>
   </div>

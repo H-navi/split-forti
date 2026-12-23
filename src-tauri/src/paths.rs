@@ -92,6 +92,11 @@ impl AppPaths {
         }
     }
 
+    /// Direktori cadangan otomatis dan salinan ekspor backup.
+    pub fn backups_dir(&self) -> PathBuf {
+        self.config_dir.join("backups")
+    }
+
     pub fn ensure_dirs(&self) -> Result<(), String> {
         for dir in [&self.config_dir, &self.runtime_dir] {
             std::fs::create_dir_all(dir)

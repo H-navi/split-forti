@@ -6,6 +6,7 @@
 
 pub mod allowlist;
 pub mod app;
+pub mod backup;
 pub mod credentials;
 pub mod elevation;
 pub mod engine;
@@ -34,6 +35,9 @@ use tauri_plugin_notification::NotificationExt;
 
 use crate::allowlist::parse_allowlist_text;
 use crate::app::{AppState, AppStateConfig, LogBuffer, MAX_LOG_ENTRIES};
+use crate::backup::{
+    BackupExport, BackupImportMode, BackupImportResult, BackupPreview,
+};
 use crate::credentials::{CredentialStore, KeyringCredentialStore};
 use crate::engine::StatusObserver;
 use crate::models::{
@@ -798,6 +802,32 @@ fn import_all(
     )
 }
 
+#[tauri::command]
+fn export_backup(app: State<'_, TauriApp>) -> Result<BackupExport, String> {
+    app.inner.export_backup()
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn preview_backup(
+    app: State<'_, TauriApp>,
+    content: String,
+    mode: BackupImportMode,
+) -> Result<BackupPreview, String> {
+    app.inner.preview_backup(&content, mode)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn import_backup(
+    handle: AppHandle,
+    app: State<'_, TauriApp>,
+    content: String,
+    mode: BackupImportMode,
+) -> Result<BackupImportResult, String> {
+    let result = app.inner.import_backup(&content, mode)?;
+    refresh_tray(&handle, None);
+    Ok(result)
+}
+
 #[tauri::command(rename_all = "snake_case")]
 async fn connect(
     app: State<'_, TauriApp>,
@@ -956,6 +986,9 @@ pub fn run() {
             preview_import,
             import_profile,
             import_all,
+            export_backup,
+            preview_backup,
+            import_backup,
             connect,
             disconnect,
             submit_otp,

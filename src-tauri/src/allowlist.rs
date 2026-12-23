@@ -195,6 +195,40 @@ pub fn parse_allowlist_text(text: &str) -> AllowlistPreview {
     preview
 }
 
+/// Normalisasi daftar rute dan domain kanonik (mis. dari berkas backup JSON).
+/// Entri yang tidak valid dilewati dan dilaporkan di `errors`.
+pub fn normalize_allowlist_lists(routes: &[String], domains: &[String]) -> AllowlistPreview {
+    let mut preview = AllowlistPreview::default();
+    for raw in routes {
+        match normalize_route_entry(raw) {
+            Ok(route) => {
+                let cidr = route.cidr();
+                if !preview.routes.contains(&cidr) {
+                    preview.routes.push(cidr);
+                }
+            }
+            Err(message) => preview.errors.push(format!(
+                "Rute '{}' tidak valid: {message}",
+                ellipsize(raw.trim())
+            )),
+        }
+    }
+    for raw in domains {
+        match normalize_internal_domain_entry(raw) {
+            Ok(domain) => {
+                if !preview.domains.contains(&domain) {
+                    preview.domains.push(domain);
+                }
+            }
+            Err(message) => preview.errors.push(format!(
+                "Domain '{}' tidak valid: {message}",
+                ellipsize(raw.trim())
+            )),
+        }
+    }
+    preview
+}
+
 fn strip_line_comment(line: &str) -> &str {
     // '#' di awal baris atau didahului spasi dianggap komentar; '#' di dalam URL
     // (mis. fragmen) tidak dipotong.

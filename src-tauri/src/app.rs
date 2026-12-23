@@ -14,6 +14,9 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use crate::allowlist::{
     build_openconnect_args, normalize_profile, parse_allowlist_text, validate_for_connect,
 };
+use crate::backup::{
+    self, BackupExport, BackupImportMode, BackupImportResult, BackupPreview,
+};
 use crate::credentials::CredentialStore;
 use crate::engine::{SessionSpec, StatusObserver, VpnEngine};
 use crate::importers::{parse_import_all_with, parse_import_with, ImportOptions};
@@ -894,6 +897,195 @@ impl AppState {
             warnings: parsed.warnings,
             passwords_imported,
         })
+    }
+
+    /// Ekspor backup berversi ke JSON (tanpa password/secret/token) dan simpan
+    /// salinan di folder `backups` bila memungkinkan.
+    pub fn export_backup(&self) -> Result<BackupExport, String> {
+        let (profiles, allowlist) = {
+            let store = self.lock_profiles();
+            (store.profiles().to_vec(), store.allowlist())
+        };
+        let settings = self.settings();
+        let now = now_ms();
+        let document = backup::build_backup(
+            &profiles,
+            &allowlist,
+            &settings,
+            env!("CARGO_PKG_VERSION"),
+            now,
+        );
+        let content = backup::serialize_backup(&document)?;
+        let filename = backup::export_filename(now);
+        let saved_path = match backup::save_export_copy(&self.paths.backups_dir(), &filename, &content)
+        {
+            Ok(path) => Some(path.display().to_string()),
+            Err(error) => {
+                self.app_log(
+                    "app",
+                    format!(
+                        "Peringatan: gagal menyimpan salinan backup ke folder backups: {error}"
+                    ),
+                );
+                None
+            }
+        };
+        self.app_log(
+            "app",
+            format!(
+                "Backup konfigurasi diekspor: {} profil, {} rute IPv4, {} domain internal.",
+                profiles.len(),
+                allowlist.routes.len(),
+                allowlist.domains.len()
+            ),
+        );
+        Ok(BackupExport {
+            filename,
+            content,
+            saved_path,
+        })
+    }
+
+    /// Validasi isi backup dan hitung dampaknya terhadap data aktif tanpa
+    /// mengubah apa pun.
+    pub fn preview_backup(
+        &self,
+        content: &str,
+        mode: BackupImportMode,
+    ) -> Result<BackupPreview, String> {
+        let parsed = backup::parse_backup(content)?;
+        let (profiles, allowlist) = {
+            let store = self.lock_profiles();
+            (store.profiles().to_vec(), store.allowlist())
+        };
+        let plan = backup::plan_import(&parsed, mode, &profiles, &allowlist)?;
+        Ok(backup::preview_from_plan(&parsed, &plan))
+    }
+
+    /// Impor backup dengan mode merge atau replace. Mode replace mencadangkan
+    /// berkas `profiles.json` dan `settings.json` lama terlebih dahulu. Bila
+    /// penerapan pengaturan gagal, perubahan profil/allowlist dikembalikan.
+    pub fn import_backup(
+        &self,
+        content: &str,
+        mode: BackupImportMode,
+    ) -> Result<BackupImportResult, String> {
+        let parsed = backup::parse_backup(content)?;
+        let (previous_profiles, previous_allowlist) = {
+            let store = self.lock_profiles();
+            (store.profiles().to_vec(), store.allowlist())
+        };
+        let plan = backup::plan_import(&parsed, mode, &previous_profiles, &previous_allowlist)?;
+        let previous_settings = self.settings();
+        let now = now_ms();
+
+        let final_ids: Vec<String> = plan.final_profiles.iter().map(|p| p.id.clone()).collect();
+        let next_last_profile_id = previous_settings
+            .last_profile_id
+            .clone()
+            .filter(|id| final_ids.iter().any(|known| known == id));
+        let desired_settings = match &plan.settings {
+            Some(backup_settings) => Some(backup::settings_with_last_id(
+                backup_settings,
+                next_last_profile_id.clone(),
+            )),
+            None if previous_settings.last_profile_id != next_last_profile_id => {
+                let mut adjusted = previous_settings.clone();
+                adjusted.last_profile_id = next_last_profile_id;
+                Some(adjusted)
+            }
+            None => None,
+        };
+
+        let mut backup_files: Vec<String> = Vec::new();
+        if mode == BackupImportMode::Replace {
+            let dir = self.paths.backups_dir();
+            let tag = format!("pre-replace-{now}");
+            if let Some(path) = backup::backup_existing_file(
+                &self.paths.profiles_path,
+                &dir,
+                &tag,
+            )? {
+                backup_files.push(path.display().to_string());
+            }
+            if let Some(path) =
+                backup::backup_existing_file(&self.paths.settings_path, &dir, &tag)?
+            {
+                backup_files.push(path.display().to_string());
+            }
+        }
+
+        let apply_profiles = {
+            let mut store = self.lock_profiles();
+            match mode {
+                BackupImportMode::Replace => store.replace_all(
+                    plan.final_profiles.clone(),
+                    plan.routes.clone(),
+                    plan.domains.clone(),
+                ),
+                BackupImportMode::Merge => store
+                    .upsert_many_with_allowlist(
+                        plan.profiles_to_save.clone(),
+                        &plan.incoming_routes,
+                        &plan.incoming_domains,
+                    )
+                    .map(|_| ()),
+            }
+        };
+        if let Err(error) = apply_profiles {
+            return Err(format!("Gagal menyimpan data backup: {error}"));
+        }
+
+        let mut settings_applied = false;
+        let mut settings_error: Option<String> = None;
+        if let Some(desired) = desired_settings {
+            match self.set_settings(desired) {
+                Ok(_) => settings_applied = plan.settings.is_some(),
+                Err(error) => settings_error = Some(error),
+            }
+        }
+        if let Some(error) = settings_error {
+            let rollback = {
+                let mut store = self.lock_profiles();
+                store.replace_all(
+                    previous_profiles.clone(),
+                    previous_allowlist.routes.clone(),
+                    previous_allowlist.domains.clone(),
+                )
+            };
+            return Err(match rollback {
+                Ok(()) => format!(
+                    "Gagal menerapkan pengaturan backup: {error}. Perubahan profil dan allowlist dibatalkan."
+                ),
+                Err(rollback_error) => format!(
+                    "Gagal menerapkan pengaturan backup: {error}. Rollback profil juga gagal: {rollback_error}"
+                ),
+            });
+        }
+
+        let result = BackupImportResult {
+            mode,
+            added_profiles: plan.added,
+            updated_profiles: plan.updated,
+            skipped_count: plan.skipped.len(),
+            skipped: plan.skipped.clone(),
+            total_profiles: plan.final_profiles.len(),
+            route_count: plan.routes.len(),
+            domain_count: plan.domains.len(),
+            settings_applied,
+            backup_files,
+        };
+        self.app_log(
+            "app",
+            format!(
+                "Impor backup ({}) selesai: {} profil ditambah, {} diperbarui, {} item dilewati.",
+                mode.as_str(),
+                result.added_profiles,
+                result.updated_profiles,
+                result.skipped_count
+            ),
+        );
+        Ok(result)
     }
 
     /// Hubungkan manual ke sebuah profil. Membatalkan timer reconnect yang
@@ -2765,6 +2957,393 @@ set-routes = 1
         assert!(h.state.settings().auto_connect);
         let (reloaded, _) = SettingsStore::load(h.state.paths().settings_path.clone());
         assert_eq!(reloaded.settings().last_profile_id, None);
+    }
+
+    fn seed_backup_source(h: &Harness) -> (Vec<VpnProfile>, String) {
+        let first = h
+            .state
+            .save_profile(
+                h.draft("Kantor", "vpn.example.com:443"),
+                Some("rahasia-sekali".into()),
+                true,
+            )
+            .unwrap();
+        let mut second_draft = h.draft("Cabang", "vpn2.example.com:443");
+        second_draft.username = "siti".into();
+        second_draft.group = Some("Cabang".into());
+        second_draft.tags = vec!["produksi".into()];
+        let second = h
+            .state
+            .save_profile(second_draft, None, false)
+            .unwrap();
+        h.state
+            .set_allowlist("10.0.0.0/8\n*.corp.local\nhttps://gitlab.corp.local/app\n")
+            .unwrap();
+        let mut settings = AppSettings::default();
+        settings.language = Some("id".into());
+        settings.auto_reconnect = true;
+        settings.auto_connect = true;
+        settings.close_to_tray = false;
+        settings.start_minimized = true;
+        h.state.set_settings(settings).unwrap();
+        (
+            vec![first.profile, second.profile],
+            "rahasia-sekali".to_string(),
+        )
+    }
+
+    #[test]
+    fn backup_export_import_round_trip_without_credentials() {
+        let source = Harness::new(true, false);
+        let (source_profiles, password) = seed_backup_source(&source);
+        let exported = source.state.export_backup().unwrap();
+        assert!(exported.filename.starts_with("splitforti-backup-"), "{}", exported.filename);
+        assert!(exported.filename.ends_with(".json"), "{}", exported.filename);
+        let lower = exported.content.to_lowercase();
+        assert!(!exported.content.contains(&password), "{}", exported.content);
+        assert!(!lower.contains("password"), "{}", exported.content);
+        assert!(!lower.contains("totp"), "{}", exported.content);
+        assert!(!lower.contains("token"), "{}", exported.content);
+        assert!(!lower.contains("last_profile_id"), "{}", exported.content);
+        let saved_path = exported.saved_path.as_deref().expect("salinan backup tersimpan");
+        assert!(saved_path.ends_with(&exported.filename), "{saved_path}");
+        assert_eq!(fs::read_to_string(saved_path).unwrap(), exported.content);
+
+        let target = Harness::new(true, false);
+        let preview = target
+            .state
+            .preview_backup(&exported.content, BackupImportMode::Replace)
+            .unwrap();
+        assert_eq!(preview.version, 1);
+        assert_eq!(preview.app_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(preview.added_profiles, 2);
+        assert_eq!(preview.updated_profiles, 0);
+        assert_eq!(preview.route_count, 1);
+        assert_eq!(preview.domain_count, 2);
+        assert!(preview.has_settings);
+        assert_eq!(preview.settings_language.as_deref(), Some("id"));
+        assert!(preview.skipped.is_empty(), "{:?}", preview.skipped);
+        assert_eq!(preview.total_profiles_after, 2);
+        assert_eq!(preview.profile_names, vec!["Kantor", "Cabang"]);
+
+        let result = target
+            .state
+            .import_backup(&exported.content, BackupImportMode::Replace)
+            .unwrap();
+        assert_eq!(result.added_profiles, 2);
+        assert_eq!(result.updated_profiles, 0);
+        assert_eq!(result.skipped_count, 0);
+        assert_eq!(result.total_profiles, 2);
+        assert_eq!(result.route_count, 1);
+        assert_eq!(result.domain_count, 2);
+        assert!(result.settings_applied);
+        assert!(result.backup_files.is_empty(), "{:?}", result.backup_files);
+
+        let imported = target.state.list_profiles();
+        let imported_profiles: Vec<VpnProfile> = imported.iter().map(|i| i.profile.clone()).collect();
+        assert_eq!(imported_profiles, source_profiles);
+        assert!(imported.iter().all(|item| !item.has_saved_password));
+        for profile in &source_profiles {
+            assert_eq!(target.credentials.get_password(&profile.id).unwrap(), None);
+        }
+        assert_eq!(target.state.allowlist(), source.state.allowlist());
+        assert_eq!(target.state.settings(), source.state.settings());
+
+        // Berkas hasil impor dapat dimuat ulang dari disk.
+        let (reloaded_profiles, warnings) =
+            ProfileStore::load(target.state.paths().profiles_path.clone());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reloaded_profiles.profiles(), source_profiles.as_slice());
+        assert_eq!(reloaded_profiles.allowlist(), source.state.allowlist());
+        let (reloaded_settings, warnings) =
+            SettingsStore::load(target.state.paths().settings_path.clone());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reloaded_settings.settings(), &source.state.settings());
+    }
+
+    #[test]
+    fn backup_merge_skips_duplicates_and_reports_them() {
+        let h = Harness::new(true, false);
+        let existing = h
+            .state
+            .save_profile(
+                h.draft("Kantor", "vpn.example.com:443"),
+                Some("pw-lokal".into()),
+                true,
+            )
+            .unwrap();
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let before_profiles = h.state.list_profiles();
+        let before_allowlist = h.state.allowlist();
+
+        let mut duplicate = h.draft("Kantor", "vpn.example.com:443");
+        duplicate.id = "id-lain".into();
+        duplicate.order = 1;
+        let mut fresh = h.draft("Baru", "vpn3.example.com:443");
+        fresh.id = "id-baru".into();
+        fresh.order = 2;
+        fresh.username = "siti".into();
+        let allowlist = AllowlistPreview::from_lists(
+            vec!["10.0.0.0/8".into(), "192.168.0.0/16".into()],
+            vec![".bar.local".into()],
+        );
+        let settings = AppSettings::default();
+        let doc = backup::build_backup(
+            &[duplicate, fresh],
+            &allowlist,
+            &settings,
+            "0.2.0",
+            123,
+        );
+        let content = backup::serialize_backup(&doc).unwrap();
+
+        let preview = h
+            .state
+            .preview_backup(&content, BackupImportMode::Merge)
+            .unwrap();
+        assert_eq!(preview.added_profiles, 1);
+        assert_eq!(preview.updated_profiles, 0);
+        assert_eq!(preview.skipped.len(), 1, "{:?}", preview.skipped);
+        assert!(
+            preview.skipped[0].contains("duplikat dengan profil yang sudah ada"),
+            "{:?}",
+            preview.skipped
+        );
+        assert_eq!(preview.total_profiles_after, 2);
+
+        let result = h
+            .state
+            .import_backup(&content, BackupImportMode::Merge)
+            .unwrap();
+        assert_eq!(result.added_profiles, 1);
+        assert_eq!(result.updated_profiles, 0);
+        assert_eq!(result.skipped_count, 1);
+        assert!(result.skipped[0].contains("Kantor"));
+        assert_eq!(result.total_profiles, 2);
+        assert_eq!(result.route_count, 2);
+        assert_eq!(result.domain_count, 1);
+        // Profil lama (beserta password lokal) tidak berubah; profil baru tanpa password.
+        let profiles = h.state.list_profiles();
+        assert_eq!(profiles.len(), 2);
+        let kept = profiles
+            .iter()
+            .find(|item| item.profile.id == existing.profile.id)
+            .unwrap();
+        assert_eq!(kept.profile.name, "Kantor");
+        assert!(kept.has_saved_password);
+        assert_eq!(
+            h.credentials.get_password(&existing.profile.id).unwrap().as_deref(),
+            Some("pw-lokal")
+        );
+        let added = profiles
+            .iter()
+            .find(|item| item.profile.id == "id-baru")
+            .unwrap();
+        assert!(!added.has_saved_password);
+        assert_eq!(h.credentials.get_password("id-baru").unwrap(), None);
+        assert_eq!(
+            h.state.allowlist().routes,
+            vec!["10.0.0.0/8", "192.168.0.0/16"]
+        );
+        assert_eq!(h.state.allowlist().domains, vec![".bar.local"]);
+        assert_ne!(before_profiles.len(), profiles.len());
+        assert_ne!(before_allowlist, h.state.allowlist());
+
+        // Impor ulang backup yang sama: profil dengan ID sama diperbarui,
+        // sedangkan profil duplikat berdasarkan nama/gateway/username dilewati.
+        let again = h
+            .state
+            .import_backup(&content, BackupImportMode::Merge)
+            .unwrap();
+        assert_eq!(again.added_profiles, 0);
+        assert_eq!(again.updated_profiles, 1);
+        assert_eq!(again.skipped_count, 1, "{:?}", again.skipped);
+        assert!(again.skipped[0].contains("Kantor"), "{:?}", again.skipped);
+        assert_eq!(h.state.list_profiles().len(), 2);
+    }
+
+    #[test]
+    fn backup_replace_creates_automatic_file_backups() {
+        let h = Harness::new(true, false);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let old = h
+            .state
+            .save_profile(h.draft("Lama", "old.example.com:443"), None, false)
+            .unwrap();
+        h.state.set_settings(AppSettings::default()).unwrap();
+        let old_profiles_file = fs::read(h.state.paths().profiles_path.clone()).unwrap();
+        let old_settings_file = fs::read(h.state.paths().settings_path.clone()).unwrap();
+
+        let mut replacement = h.draft("Pengganti", "new.example.com:443");
+        replacement.id = "id-pengganti".into();
+        replacement.order = 1;
+        replacement.group = Some("Baru".into());
+        let allowlist = AllowlistPreview::from_lists(vec!["172.16.0.0/12".into()], vec![".new.local".into()]);
+        let mut settings = AppSettings::default();
+        settings.language = Some("en".into());
+        settings.notifications_enabled = false;
+        let content = backup::serialize_backup(&backup::build_backup(
+            &[replacement],
+            &allowlist,
+            &settings,
+            "0.2.0",
+            456,
+        ))
+        .unwrap();
+
+        let result = h
+            .state
+            .import_backup(&content, BackupImportMode::Replace)
+            .unwrap();
+        assert_eq!(result.total_profiles, 1);
+        assert!(result.settings_applied);
+        assert_eq!(result.backup_files.len(), 2, "{:?}", result.backup_files);
+        let backed_up_profiles = result
+            .backup_files
+            .iter()
+            .find(|p| p.contains("profiles.json"))
+            .expect("backup profiles.json");
+        let backed_up_settings = result
+            .backup_files
+            .iter()
+            .find(|p| p.contains("settings.json"))
+            .expect("backup settings.json");
+        assert_eq!(fs::read(backed_up_profiles).unwrap(), old_profiles_file);
+        assert_eq!(fs::read(backed_up_settings).unwrap(), old_settings_file);
+        assert!(backed_up_profiles.contains("backups"), "{backed_up_profiles}");
+
+        let profiles = h.state.list_profiles();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].profile.id, "id-pengganti");
+        assert_eq!(profiles[0].profile.name, "Pengganti");
+        assert_eq!(profiles[0].profile.group.as_deref(), Some("Baru"));
+        assert!(profiles.iter().all(|item| item.profile.id != old.profile.id));
+        assert_eq!(
+            h.state.allowlist(),
+            AllowlistPreview::from_lists(vec!["172.16.0.0/12".into()], vec![".new.local".into()])
+        );
+        assert_eq!(h.state.settings().language.as_deref(), Some("en"));
+        assert!(!h.state.settings().notifications_enabled);
+        assert_eq!(h.state.settings().last_profile_id, None);
+
+        // File lama di disk sudah terganti oleh data baru.
+        let (reloaded, warnings) = ProfileStore::load(h.state.paths().profiles_path.clone());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reloaded.profiles().len(), 1);
+        assert_eq!(reloaded.profiles()[0].id, "id-pengganti");
+    }
+
+    #[test]
+    fn backup_invalid_files_do_not_change_existing_data() {
+        let h = Harness::new(true, false);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let item = h
+            .state
+            .save_profile(
+                h.draft("Kantor", "vpn.example.com:443"),
+                Some("pw".into()),
+                true,
+            )
+            .unwrap();
+        let mut initial_settings = AppSettings::default();
+        initial_settings.language = Some("id".into());
+        h.state.set_settings(initial_settings).unwrap();
+        let before_profiles = fs::read(h.state.paths().profiles_path.clone()).unwrap();
+        let before_settings = fs::read(h.state.paths().settings_path.clone()).unwrap();
+        let before_list = h.state.list_profiles();
+        let before_allow = h.state.allowlist();
+        let backups_before = fs::read_dir(h.state.paths().backups_dir())
+            .map(|entries| entries.flatten().count())
+            .unwrap_or(0);
+
+        let corrupt_cases = [
+            ("{ bukan json", "rusak"),
+            (
+                r#"{"format":"splitforti-backup","version":99,"profiles":[]}"#,
+                "Versi backup",
+            ),
+            (
+                r#"{"format":"lain","version":1,"profiles":[]}"#,
+                "bukan backup SplitForti",
+            ),
+            (
+                r#"{"format":"splitforti-backup","version":1,"profiles":[{"id":"x","name":"","gateway":"vpn.example.com:443"}]}"#,
+                "Tidak ada profil valid",
+            ),
+        ];
+        for (content, needle) in corrupt_cases {
+            let err = h
+                .state
+                .preview_backup(content, BackupImportMode::Replace)
+                .unwrap_err();
+            assert!(err.contains(needle), "preview '{needle}': {err}");
+            let err = h
+                .state
+                .import_backup(content, BackupImportMode::Replace)
+                .unwrap_err();
+            assert!(err.contains(needle), "import '{needle}': {err}");
+            assert_eq!(h.state.list_profiles(), before_list);
+            assert_eq!(h.state.allowlist(), before_allow);
+            assert_eq!(h.state.settings().language.as_deref(), Some("id"));
+            assert_eq!(fs::read(h.state.paths().profiles_path.clone()).unwrap(), before_profiles);
+            assert_eq!(fs::read(h.state.paths().settings_path.clone()).unwrap(), before_settings);
+            assert_eq!(
+                h.credentials.get_password(&item.profile.id).unwrap().as_deref(),
+                Some("pw")
+            );
+        }
+        let backups_after = fs::read_dir(h.state.paths().backups_dir())
+            .map(|entries| entries.flatten().count())
+            .unwrap_or(0);
+        assert_eq!(backups_after, backups_before);
+    }
+
+    #[test]
+    fn backup_import_rolls_back_profiles_when_settings_fail() {
+        let h = Harness::new(true, false);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let old = h
+            .state
+            .save_profile(h.draft("Lama", "old.example.com:443"), None, false)
+            .unwrap();
+        let before_allow = h.state.allowlist();
+        let before_settings = h.state.settings();
+
+        let mut replacement = h.draft("Baru", "new.example.com:443");
+        replacement.id = "id-baru".into();
+        replacement.order = 1;
+        let allowlist = AllowlistPreview::from_lists(vec!["192.168.0.0/16".into()], vec![".bar.local".into()]);
+        let mut settings = AppSettings::default();
+        settings.start_with_windows = true;
+        settings.start_minimized = true;
+        let content = backup::serialize_backup(&backup::build_backup(
+            &[replacement],
+            &allowlist,
+            &settings,
+            "0.2.0",
+            789,
+        ))
+        .unwrap();
+
+        h.autostart.fail.store(true, Ordering::SeqCst);
+        let err = h
+            .state
+            .import_backup(&content, BackupImportMode::Replace)
+            .unwrap_err();
+        assert!(err.contains("Gagal menerapkan pengaturan backup"), "{err}");
+        assert!(err.contains("dibatalkan"), "{err}");
+
+        let profiles = h.state.list_profiles();
+        assert_eq!(profiles.len(), 1);
+        assert_eq!(profiles[0].profile.id, old.profile.id);
+        assert_eq!(profiles[0].profile.name, "Lama");
+        assert_eq!(h.state.allowlist(), before_allow);
+        assert_eq!(h.state.settings(), before_settings);
+        let (reloaded, warnings) = ProfileStore::load(h.state.paths().profiles_path.clone());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reloaded.profiles().len(), 1);
+        assert_eq!(reloaded.profiles()[0].id, old.profile.id);
+        assert_eq!(reloaded.allowlist(), before_allow);
     }
 
     #[test]

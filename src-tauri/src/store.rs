@@ -192,6 +192,24 @@ impl ProfileStore {
         self.profiles.iter().find(|p| p.id == id)
     }
 
+    /// Ganti seluruh profil dan allowlist global (dipakai impor backup mode
+    /// replace) lalu simpan atomik. Bila penyimpanan gagal, state memori tidak
+    /// berubah.
+    pub fn replace_all(
+        &mut self,
+        mut profiles: Vec<VpnProfile>,
+        routes: Vec<String>,
+        domains: Vec<String>,
+    ) -> Result<(), String> {
+        assign_missing_orders(&mut profiles);
+        sort_profiles(&mut profiles);
+        let next_allowlist = AllowlistFile { routes, domains };
+        self.persist_with(&profiles, &next_allowlist)?;
+        self.profiles = profiles;
+        self.allowlist = next_allowlist;
+        Ok(())
+    }
+
     /// Tambah/perbarui banyak profil sekaligus dan gabungkan entri allowlist
     /// global hasil impor dalam satu penulisan atomik.
     pub fn upsert_many_with_allowlist(

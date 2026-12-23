@@ -1798,6 +1798,56 @@ select option {
   overflow-wrap: anywhere;
 }
 
+.backup-file-list {
+  margin: 0;
+  padding-left: 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+  font-size: 12.5px;
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+
+.backup-row {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  flex-wrap: wrap;
+}
+
+.backup-divider {
+  height: 1px;
+  background: var(--border);
+}
+
+.backup-import-grid {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+
+.backup-mode-field {
+  max-width: 560px;
+}
+
+.backup-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.backup-result {
+  display: flex;
+  flex-direction: column;
+  gap: 10px;
+  padding: 16px;
+  border-radius: 12px;
+  border: 1px solid var(--border-strong);
+  background: rgba(7, 13, 25, 0.55);
+}
+
 .password-found {
   display: flex;
   align-items: center;

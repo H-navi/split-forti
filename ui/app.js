@@ -136,6 +136,13 @@
     importPreviewKey: null,
     importConnection: null,
     importSaving: false,
+    backupFile: null,
+    backupPreview: null,
+    backupResult: null,
+    backupBusy: false,
+    backupExport: null,
+    backupMessage: null,
+    backupPreviewToken: 0,
     connectTargetId: null,
     connectBusy: false,
     promptKey: null,
@@ -940,6 +947,464 @@
     } catch (err) {
       toast('error', t('settings.loadFailed', { err: errMessage(err) }));
     }
+  }
+
+  /* ------------------------------------------------------- backup / restore */
+
+  function backupMode() {
+    const select = $('backup-mode');
+    return select && select.value === 'replace' ? 'replace' : 'merge';
+  }
+
+  function backupModeName(mode) {
+    return t(mode === 'replace' ? 'backup.modeNameReplace' : 'backup.modeNameMerge');
+  }
+
+  function backupLanguageLabel(value) {
+    const code = typeof value === 'string' ? value.trim().toLowerCase() : '';
+    if (code === 'en' || code === 'id') return t('lang.' + code);
+    return code || '-';
+  }
+
+  function setBackupMessage(kind, message) {
+    state.backupMessage = message ? { kind: kind || 'error', message: String(message) } : null;
+    renderBackupMessage();
+  }
+
+  function renderBackupMessage() {
+    const node = $('backup-message');
+    if (!node) return;
+    const info = state.backupMessage;
+    if (!info) {
+      node.className = 'alert hidden';
+      node.replaceChildren();
+      return;
+    }
+    node.className = 'alert ' + (info.kind || 'error');
+    node.textContent = info.message;
+  }
+
+  function renderBackupExportStatus() {
+    const node = $('backup-export-status');
+    if (!node) return;
+    const exported = state.backupExport;
+    if (!exported) {
+      node.textContent = '';
+      return;
+    }
+    node.textContent = exported.savedPath
+      ? t('backup.exportedPath', { path: exported.savedPath })
+      : t('backup.exported', { filename: exported.filename });
+  }
+
+  function renderBackupFileName() {
+    const label = $('backup-file-name');
+    if (!label) return;
+    if (!state.backupFile) {
+      label.textContent = t('backup.noFile');
+      return;
+    }
+    label.textContent = t('backup.fileMeta', {
+      name: state.backupFile.name,
+      size: state.backupFile.size.toLocaleString(localeTag()),
+    });
+  }
+
+  function updateBackupControls() {
+    const busy = Boolean(state.backupBusy);
+    const hasFile = Boolean(state.backupFile && typeof state.backupFile.content === 'string');
+    const hasPreview = Boolean(state.backupPreview);
+    const exportBtn = $('btn-backup-export');
+    const previewBtn = $('btn-backup-preview');
+    const importBtn = $('btn-backup-import');
+    const fileInput = $('backup-file');
+    const modeSelect = $('backup-mode');
+    if (exportBtn && exportBtn.dataset.busy !== 'true') exportBtn.disabled = busy;
+    if (previewBtn && previewBtn.dataset.busy !== 'true') previewBtn.disabled = busy || !hasFile;
+    if (importBtn && importBtn.dataset.busy !== 'true') {
+      importBtn.disabled = busy || !hasFile || !hasPreview;
+    }
+    if (fileInput) fileInput.disabled = busy;
+    if (modeSelect) modeSelect.disabled = busy;
+  }
+
+  function renderBackupPreview(preview, mode) {
+    const box = $('backup-preview');
+    if (!box) return;
+    const skipped = Array.isArray(preview.skipped) ? preview.skipped : [];
+    const names = Array.isArray(preview.profile_names) ? preview.profile_names : [];
+    const children = [
+      el('div', { class: 'import-preview-head' }, [
+        el('h4', { text: t('backup.previewTitle') }),
+        el('span', { class: 'badge accent', text: backupModeName(mode) }),
+      ]),
+      el('p', {
+        class: 'hint',
+        text: t('backup.previewMeta', {
+          version: preview.version,
+          app: preview.app_version || '-',
+        }),
+      }),
+      el('p', {
+        text: t('backup.previewSummary', {
+          added: Number(preview.added_profiles) || 0,
+          updated: Number(preview.updated_profiles) || 0,
+          routes: Number(preview.route_count) || 0,
+          domains: Number(preview.domain_count) || 0,
+          total: Number(preview.total_profiles_after) || 0,
+        }),
+      }),
+      el('p', {
+        class: 'hint',
+        text: preview.has_settings
+          ? t('backup.previewSettings', {
+              language: backupLanguageLabel(preview.settings_language),
+            })
+          : t('backup.previewSettingsNone'),
+      }),
+    ];
+    if (names.length > 0) {
+      children.push(
+        el('div', { class: 'import-section' }, [
+          el('h5', { text: t('backup.previewProfiles') + ' (' + names.length + ')' }),
+          el(
+            'div',
+            { class: 'chip-list' },
+            names.map((name) => el('span', { class: 'chip', text: String(name) })),
+          ),
+        ]),
+      );
+    }
+    if (skipped.length > 0) {
+      children.push(
+        el('div', { class: 'import-section' }, [
+          el('h5', { text: t('backup.previewSkipped', { count: skipped.length }) }),
+          el(
+            'ul',
+            { class: 'warning-list' },
+            skipped.map((item) => el('li', { text: String(item) })),
+          ),
+        ]),
+      );
+    }
+    box.replaceChildren(...children);
+    box.classList.remove('hidden');
+  }
+
+  function renderBackupResult(result) {
+    const box = $('backup-preview');
+    if (!box) return;
+    const skipped = Array.isArray(result.skipped) ? result.skipped : [];
+    const files = Array.isArray(result.backup_files) ? result.backup_files : [];
+    const children = [
+      el('div', { class: 'import-preview-head' }, [
+        el('h4', { text: t('backup.importResultTitle') }),
+        el('span', { class: 'badge accent', text: backupModeName(result.mode) }),
+      ]),
+      el('p', {
+        text: t('backup.importResult', {
+          mode: backupModeName(result.mode),
+          added: Number(result.added_profiles) || 0,
+          updated: Number(result.updated_profiles) || 0,
+          skipped: Number(result.skipped_count) || skipped.length,
+          total: Number(result.total_profiles) || 0,
+          routes: Number(result.route_count) || 0,
+          domains: Number(result.domain_count) || 0,
+        }),
+      }),
+      el('p', {
+        class: 'hint',
+        text: result.settings_applied
+          ? t('backup.importSettingsApplied')
+          : t('backup.importSettingsKept'),
+      }),
+    ];
+    if (files.length > 0) {
+      children.push(
+        el('div', { class: 'import-section' }, [
+          el('h5', { text: t('backup.importBackupFiles') }),
+          el(
+            'ul',
+            { class: 'backup-file-list' },
+            files.map((path) => el('li', { text: String(path) })),
+          ),
+        ]),
+      );
+    }
+    if (skipped.length > 0) {
+      children.push(
+        el('div', { class: 'import-section' }, [
+          el('h5', { text: t('backup.previewSkipped', { count: skipped.length }) }),
+          el(
+            'ul',
+            { class: 'warning-list' },
+            skipped.map((item) => el('li', { text: String(item) })),
+          ),
+        ]),
+      );
+    }
+    box.replaceChildren(...children);
+    box.classList.remove('hidden');
+  }
+
+  function renderBackupPreviewState() {
+    const box = $('backup-preview');
+    if (!box) return;
+    if (state.backupPreview) {
+      renderBackupPreview(state.backupPreview, backupMode());
+      return;
+    }
+    if (state.backupResult) {
+      renderBackupResult(state.backupResult);
+      return;
+    }
+    box.classList.add('hidden');
+    box.replaceChildren();
+  }
+
+  function renderBackupUI() {
+    renderBackupFileName();
+    renderBackupExportStatus();
+    renderBackupMessage();
+    renderBackupPreviewState();
+    updateBackupControls();
+  }
+
+  function triggerBackupDownload(filename, content) {
+    try {
+      if (
+        typeof Blob !== 'function' ||
+        typeof URL === 'undefined' ||
+        typeof URL.createObjectURL !== 'function'
+      ) {
+        return;
+      }
+      const blob = new Blob([content], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const link = el('a', { href: url, download: filename, class: 'hidden' });
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      window.setTimeout(() => URL.revokeObjectURL(url), 1000);
+    } catch (_e) {
+      /* Salinan di folder backups tetap tersedia. */
+    }
+  }
+
+  async function handleBackupExport() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.backupBusy) return;
+    const button = $('btn-backup-export');
+    state.backupBusy = true;
+    state.backupExport = null;
+    setBackupMessage(null, null);
+    renderBackupExportStatus();
+    setButtonBusy(button, true, t('backup.exporting'));
+    updateBackupControls();
+    try {
+      const result = await invoke('export_backup');
+      const filename = result && result.filename ? String(result.filename) : 'splitforti-backup.json';
+      const savedPath = result && result.saved_path ? String(result.saved_path) : null;
+      const content = result && typeof result.content === 'string' ? result.content : '';
+      state.backupExport = { filename, savedPath };
+      renderBackupExportStatus();
+      if (content) triggerBackupDownload(filename, content);
+      toast(
+        'success',
+        savedPath
+          ? t('backup.exportedPath', { path: savedPath })
+          : t('backup.exported', { filename }),
+      );
+    } catch (err) {
+      const message = t('backup.exportFailed', { err: errMessage(err) });
+      setBackupMessage('error', message);
+      toast('error', message);
+    } finally {
+      state.backupBusy = false;
+      setButtonBusy(button, false);
+      updateBackupControls();
+    }
+  }
+
+  async function previewBackup() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return null;
+    }
+    const file = state.backupFile;
+    if (!file || typeof file.content !== 'string') return null;
+    if (state.backupBusy) return null;
+    const mode = backupMode();
+    const token = state.backupPreviewToken + 1;
+    state.backupPreviewToken = token;
+    const button = $('btn-backup-preview');
+    state.backupBusy = true;
+    state.backupPreview = null;
+    state.backupResult = null;
+    setBackupMessage(null, null);
+    renderBackupPreviewState();
+    setButtonBusy(button, true, t('backup.previewing'));
+    updateBackupControls();
+    try {
+      const preview = await invoke('preview_backup', { content: file.content, mode });
+      if (state.backupPreviewToken !== token) return null;
+      state.backupPreview = preview;
+      renderBackupPreviewState();
+      return preview;
+    } catch (err) {
+      if (state.backupPreviewToken !== token) return null;
+      state.backupPreview = null;
+      const message = t('backup.invalidBackup', { err: errMessage(err) });
+      setBackupMessage('error', message);
+      toast('error', message);
+      renderBackupPreviewState();
+      return null;
+    } finally {
+      if (state.backupPreviewToken === token) {
+        state.backupBusy = false;
+        setButtonBusy(button, false);
+        updateBackupControls();
+      }
+    }
+  }
+
+  async function handleBackupFile() {
+    const input = $('backup-file');
+    const file = input.files && input.files[0];
+    if (!file) return;
+    if (state.backupBusy) return;
+    state.backupBusy = true;
+    state.backupPreview = null;
+    state.backupResult = null;
+    state.backupFile = { name: file.name, size: file.size, content: null };
+    setBackupMessage(null, null);
+    renderBackupFileName();
+    renderBackupPreviewState();
+    updateBackupControls();
+    try {
+      const text = await file.text();
+      state.backupFile = { name: file.name, size: file.size, content: text };
+      state.backupBusy = false;
+      await previewBackup();
+    } catch (err) {
+      state.backupBusy = false;
+      const message = t('backup.fileReadFailed', { err: errMessage(err) });
+      setBackupMessage('error', message);
+      toast('error', message);
+    } finally {
+      input.value = '';
+      state.backupBusy = false;
+      updateBackupControls();
+    }
+  }
+
+  async function handleBackupPreviewClick() {
+    await previewBackup();
+  }
+
+  function handleBackupModeChange() {
+    if (state.backupBusy) return;
+    state.backupPreview = null;
+    state.backupResult = null;
+    state.backupPreviewToken += 1;
+    setBackupMessage(null, null);
+    renderBackupPreviewState();
+    if (state.backupFile && typeof state.backupFile.content === 'string') {
+      previewBackup();
+    } else {
+      updateBackupControls();
+    }
+  }
+
+  async function refreshAfterBackupImport() {
+    try {
+      const [profiles, allowlist, settings] = await Promise.all([
+        invoke('list_profiles'),
+        invoke('get_allowlist'),
+        invoke('get_settings'),
+      ]);
+      state.profiles = Array.isArray(profiles) ? profiles : [];
+      state.allowlist = normalizeAllowlist(allowlist);
+      state.settings = normalizeSettings(settings);
+      state.settingsDirty = false;
+      if (
+        state.selectedProfileId &&
+        !state.profiles.some((item) => item.profile.id === state.selectedProfileId)
+      ) {
+        state.selectedProfileId = state.profiles.length > 0 ? state.profiles[0].profile.id : '';
+      }
+      const targetLang = state.settings.language || state.lang;
+      if (targetLang !== state.lang) {
+        applyLanguage(targetLang);
+      }
+      renderAll();
+      renderBackupUI();
+      await syncFromBackend();
+    } catch (err) {
+      toast('error', t('toast.syncFailed', { err: errMessage(err) }));
+    }
+  }
+
+  async function performBackupImport(mode) {
+    const file = state.backupFile;
+    if (!tauri || !file || typeof file.content !== 'string') return;
+    if (state.backupBusy) return;
+    const button = $('btn-backup-import');
+    state.backupBusy = true;
+    setBackupMessage(null, null);
+    setButtonBusy(button, true, t('backup.importing'));
+    updateBackupControls();
+    try {
+      const result = await invoke('import_backup', { content: file.content, mode });
+      state.backupPreview = null;
+      state.backupFile = null;
+      state.backupResult = result;
+      state.backupPreviewToken += 1;
+      const input = $('backup-file');
+      if (input) input.value = '';
+      renderBackupFileName();
+      renderBackupPreviewState();
+      await refreshAfterBackupImport();
+      toast(
+        'success',
+        t('backup.importToast', {
+          added: Number(result.added_profiles) || 0,
+          updated: Number(result.updated_profiles) || 0,
+          skipped: Number(result.skipped_count) || 0,
+        }),
+      );
+    } catch (err) {
+      const message = t('backup.importFailed', { err: errMessage(err) });
+      setBackupMessage('error', message);
+      toast('error', message);
+    } finally {
+      state.backupBusy = false;
+      setButtonBusy(button, false);
+      updateBackupControls();
+    }
+  }
+
+  async function handleBackupImportClick() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.backupBusy || !state.backupFile || !state.backupPreview) return;
+    const mode = backupMode();
+    if (mode === 'replace') {
+      openConfirm({
+        titleKey: 'backup.replaceConfirmTitle',
+        messageKey: 'backup.replaceConfirmMessage',
+        confirmLabelKey: 'backup.replaceConfirm',
+        danger: true,
+        onConfirm: () => performBackupImport('replace'),
+      });
+      return;
+    }
+    await performBackupImport(mode);
   }
 
   /* --------------------------------------------------------------- pembaruan */
@@ -3020,6 +3485,13 @@
     });
     $('btn-settings-reload').addEventListener('click', handleSettingsReload);
 
+    // Backup & pemulihan
+    $('btn-backup-export').addEventListener('click', handleBackupExport);
+    $('btn-backup-preview').addEventListener('click', handleBackupPreviewClick);
+    $('btn-backup-import').addEventListener('click', handleBackupImportClick);
+    $('backup-file').addEventListener('change', handleBackupFile);
+    $('backup-mode').addEventListener('change', handleBackupModeChange);
+
     // Dasbor
     $('dashboard-profile').addEventListener('change', (event) => {
       state.selectedProfileId = event.target.value;
@@ -3221,6 +3693,7 @@
     updateLanguageSwitch();
     applyStaticTranslations();
     renderDynamicViews();
+    renderBackupUI();
 
     if (state.confirmOptions) renderConfirm();
     if (isModalOpen('modal-connect')) {
@@ -3259,6 +3732,7 @@
     renderStatus();
     renderAllowlistEditor();
     renderSettings();
+    renderBackupUI();
     renderLogs();
     updateNavLogDot();
     syncPromptModal();
