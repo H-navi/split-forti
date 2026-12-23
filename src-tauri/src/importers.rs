@@ -1056,6 +1056,7 @@ fn finalize_import(
         tags: Vec::new(),
         order: 0,
         last_used_at: None,
+        totp: None,
     };
     let profile = normalize_profile(profile)?;
 
@@ -1903,6 +1904,7 @@ fn forti_profile(
         tags: Vec::new(),
         order: 0,
         last_used_at: None,
+        totp: None,
     })
 }
 

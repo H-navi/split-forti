@@ -128,6 +128,10 @@
     editorOpen: false,
     editorId: null,
     editorSaving: false,
+    editorTotpHasSaved: false,
+    editorTotpStored: false,
+    editorTotpTest: null,
+    editorTotpBusy: false,
     logFilter: 'all',
     logAutoScroll: true,
     logQuery: '',
@@ -160,6 +164,9 @@
     connectBusy: false,
     promptKey: null,
     promptBusy: false,
+    promptTotp: null,
+    promptTotpKey: null,
+    promptTotpBusy: false,
     lastShownError: null,
     lastWarningsKey: null,
     lastReconnectKey: null,
@@ -2187,6 +2194,122 @@
     $('prompt-message').textContent = prompt.message || t('prompt.messageFallback');
     $('prompt-label').textContent = prompt.kind === 'otp' ? t('prompt.otpLabel') : t('prompt.answerLabel');
     $('prompt-input').placeholder = prompt.kind === 'otp' ? t('prompt.otpPlaceholder') : t('prompt.answerPlaceholder');
+    renderPromptTotpHint();
+  }
+
+  function activeTotpProfileItem() {
+    if (!state.status || !state.status.active_profile_id) return null;
+    const activeId = state.status.active_profile_id;
+    const item = state.profiles.find((entry) => entry.profile.id === activeId);
+    if (!item || !item.has_saved_totp_secret || !item.profile || !item.profile.totp) return null;
+    return item;
+  }
+
+  function renderPromptTotpHint() {
+    const box = $('prompt-totp');
+    const hint = $('prompt-totp-hint');
+    if (!box || !hint) return;
+    const totp = state.promptTotp;
+    if (!totp) {
+      hint.textContent = '';
+      box.classList.add('hidden');
+      return;
+    }
+    hint.textContent = t('prompt.totpFilled', {
+      profile: totp.profileName,
+      code: totp.code,
+      seconds: totp.remaining_seconds,
+    });
+    box.classList.remove('hidden');
+  }
+
+  function resetPromptTotp() {
+    state.promptTotp = null;
+    state.promptTotpKey = null;
+    state.promptTotpBusy = false;
+    renderPromptTotpHint();
+  }
+
+  async function fetchPromptTotpCode(item, promptKey, fillInput) {
+    const prompt = state.status ? state.status.prompt : null;
+    if (!prompt || prompt.kind !== 'otp') return;
+    const input = $('prompt-input');
+    const fillButton = $('btn-prompt-totp-fill');
+    state.promptTotpBusy = true;
+    if (fillButton) fillButton.disabled = true;
+    try {
+      const code = await invoke('generate_totp_code', { profile_id: item.profile.id });
+      if (state.promptKey !== promptKey) return;
+      state.promptTotp = {
+        code: code.code,
+        digits: code.digits,
+        period: code.period,
+        remaining_seconds: code.remaining_seconds,
+        profileName: item.profile.name,
+      };
+      if (fillInput && input && !input.value.trim()) {
+        input.value = code.code;
+      }
+      renderPromptTotpHint();
+    } catch (err) {
+      if (state.promptKey === promptKey) {
+        state.promptTotp = null;
+        renderPromptTotpHint();
+      }
+    } finally {
+      if (state.promptKey === promptKey) {
+        state.promptTotpBusy = false;
+        if (fillButton) fillButton.disabled = false;
+      }
+    }
+  }
+
+  function maybeAutoFillPromptTotp(promptKey, prompt) {
+    if (prompt.kind !== 'otp') return;
+    const item = activeTotpProfileItem();
+    if (!item) return;
+    if (state.promptTotpKey === promptKey) return;
+    state.promptTotpKey = promptKey;
+    fetchPromptTotpCode(item, promptKey, true);
+  }
+
+  async function handlePromptTotpRefresh() {
+    const prompt = state.status ? state.status.prompt : null;
+    if (!prompt || prompt.kind !== 'otp' || state.promptTotpBusy) return;
+    const item = activeTotpProfileItem();
+    if (!item) {
+      state.promptTotp = null;
+      renderPromptTotpHint();
+      return;
+    }
+    const promptKey = state.promptKey;
+    const input = $('prompt-input');
+    const fillButton = $('btn-prompt-totp-fill');
+    state.promptTotpBusy = true;
+    setButtonBusy(fillButton, true, t('prompt.totpRefreshing'));
+    try {
+      const code = await invoke('generate_totp_code', { profile_id: item.profile.id });
+      if (state.promptKey !== promptKey) return;
+      state.promptTotp = {
+        code: code.code,
+        digits: code.digits,
+        period: code.period,
+        remaining_seconds: code.remaining_seconds,
+        profileName: item.profile.name,
+      };
+      if (input) {
+        input.value = code.code;
+        input.focus();
+      }
+      renderPromptTotpHint();
+    } catch (err) {
+      toast('error', errMessage(err));
+    } finally {
+      if (state.promptKey === promptKey) {
+        state.promptTotpBusy = false;
+        setButtonBusy(fillButton, false);
+      }
+    }
   }
 
   function syncPromptModal() {
@@ -2194,6 +2317,7 @@
     const backdrop = $('modal-prompt');
     if (!prompt) {
       state.promptKey = null;
+      resetPromptTotp();
       if (!backdrop.classList.contains('hidden')) hideModal('modal-prompt');
       return;
     }
@@ -2201,8 +2325,10 @@
     const wasHidden = backdrop.classList.contains('hidden');
     if (state.promptKey !== key) {
       state.promptKey = key;
+      resetPromptTotp();
       applyPromptTexts(prompt);
       $('prompt-input').value = '';
+      maybeAutoFillPromptTotp(key, prompt);
     }
     if (wasHidden) openModal('modal-prompt', $('prompt-input'));
   }
@@ -2254,7 +2380,7 @@
       allow.routes.length + allow.domains.length > 0
         ? t('connect.allowSummary', { routes: allow.routes.length, domains: allow.domains.length })
         : t('connect.allowEmpty');
-    $('connect-profile-summary').replaceChildren(
+    const summaryNodes = [
       el('strong', { text: p.name }),
       el('span', {
         text:
@@ -2265,7 +2391,11 @@
           protocolLabel(p.protocol),
       }),
       el('span', { text: allowText }),
-    );
+    ];
+    if (item.has_saved_totp_secret && p.totp) {
+      summaryNodes.push(el('span', { text: t('connect.totpReady') }));
+    }
+    $('connect-profile-summary').replaceChildren(...summaryNodes);
 
     const password = $('connect-password');
     if (item.has_saved_password) {
@@ -2628,7 +2758,24 @@
           ? el('span', { class: 'badge ok', text: t('profiles.savedPassword') })
           : el('span', { class: 'badge neutral', text: t('profiles.noSavedPassword') }),
       ];
+      if (item.has_saved_totp_secret && p.totp) {
+        titleRow.push(el('span', { class: 'badge ok', text: t('profiles.savedTotp') }));
+      } else if (p.totp) {
+        titleRow.push(el('span', { class: 'badge warn', text: t('profiles.totpSecretMissing') }));
+      }
       if (isActive) titleRow.push(el('span', { class: 'badge ok', text: phaseLabel(phase) }));
+
+      const totpSummary = p.totp
+        ? [p.totp.issuer, p.totp.account]
+            .filter(Boolean)
+            .concat(
+              t('profiles.totpSummary', {
+                digits: p.totp.digits,
+                period: p.totp.period,
+              }),
+            )
+            .join(' · ')
+        : null;
 
       const metaRow = [
         metaPair('Gateway', p.gateway || '-'),
@@ -2637,6 +2784,7 @@
         p.no_dtls ? metaPair('DTLS', t('profiles.dtlsOff')) : null,
         p.server_cert ? metaPair(t('field.cert'), t('profiles.certPresent')) : null,
         p.authgroup ? metaPair(t('profiles.authGroup'), p.authgroup) : null,
+        totpSummary ? metaPair(t('profiles.totpLabel'), totpSummary) : null,
         group ? metaPair(t('profiles.group'), group) : null,
         tags.length ? metaPair(t('profiles.tags'), tags.join(', ')) : null,
         p.last_used_at ? metaPair(t('profiles.lastUsed'), formatUpdateDate(p.last_used_at)) : null,
@@ -2731,6 +2879,147 @@
     });
   }
 
+  function setTotpDigitsValue(digits) {
+    const select = $('pf-totp-digits');
+    const value = String(digits || 6);
+    const exists = Array.from(select.options).some((option) => option.value === value);
+    if (!exists) {
+      const option = document.createElement('option');
+      option.value = value;
+      option.textContent = value;
+      select.appendChild(option);
+    }
+    select.value = value;
+  }
+
+  function resetTotpEditorFields() {
+    $('pf-totp-enabled').checked = false;
+    $('pf-totp-secret').value = '';
+    $('pf-totp-issuer').value = '';
+    $('pf-totp-account').value = '';
+    setTotpDigitsValue(6);
+    $('pf-totp-period').value = '30';
+  }
+
+  function renderEditorTotpTestResult() {
+    const node = $('totp-test-result');
+    if (!node) return;
+    if (!state.editorTotpTest) {
+      node.textContent = '';
+      node.classList.add('hidden');
+      return;
+    }
+    const result = state.editorTotpTest;
+    node.textContent = t('totp.testResult', {
+      code: result.code,
+      seconds: result.remaining_seconds,
+    });
+    node.classList.remove('hidden');
+  }
+
+  function renderEditorTotpTexts() {
+    const hasSaved = state.editorTotpHasSaved;
+    const secret = $('pf-totp-secret');
+    if (secret) {
+      secret.placeholder = hasSaved ? t('totp.secretSavedPlaceholder') : t('totp.secretPlaceholder');
+    }
+    const hint = $('pf-totp-secret-hint');
+    if (hint) {
+      hint.textContent = hasSaved ? t('totp.secretSavedHint') : t('totp.secretHint');
+    }
+  }
+
+  function syncTotpEditorUI() {
+    const enabled = $('pf-totp-enabled').checked;
+    const hasSaved = state.editorTotpHasSaved;
+    const stored = state.editorTotpStored;
+    $('pf-totp-fields').classList.toggle('hidden', !enabled);
+
+    const status = $('pf-totp-status');
+    if (enabled && hasSaved) {
+      status.className = 'badge ok';
+      status.textContent = t('totp.statusActive');
+    } else if (enabled) {
+      status.className = 'badge warn';
+      status.textContent = t('totp.statusNeedsSecret');
+    } else if (hasSaved || stored) {
+      status.className = 'badge warn';
+      status.textContent = t('totp.statusDisabledWillRemove');
+    } else {
+      status.className = 'badge neutral';
+      status.textContent = t('totp.statusNotConfigured');
+    }
+
+    const testButton = $('btn-totp-test');
+    const removeButton = $('btn-totp-remove');
+    testButton.disabled = state.editorTotpBusy || !state.editorId || !hasSaved;
+    removeButton.disabled = state.editorTotpBusy || (!hasSaved && !stored && !enabled);
+    renderEditorTotpTestResult();
+  }
+
+  function updateEditorSavedTotpItem(saved) {
+    const index = state.profiles.findIndex((entry) => entry.profile.id === saved.profile.id);
+    if (index >= 0) state.profiles[index] = saved;
+    state.editorTotpHasSaved = Boolean(saved.has_saved_totp_secret);
+    state.editorTotpStored = Boolean(saved.profile && saved.profile.totp);
+  }
+
+  async function handleEditorTotpTest() {
+    if (state.editorTotpBusy || !state.editorId) return;
+    const item = state.profiles.find((entry) => entry.profile.id === state.editorId);
+    if (!item || !item.has_saved_totp_secret) {
+      syncTotpEditorUI();
+      return;
+    }
+    const button = $('btn-totp-test');
+    state.editorTotpBusy = true;
+    state.editorTotpTest = null;
+    setButtonBusy(button, true, t('totp.testing'));
+    syncTotpEditorUI();
+    try {
+      const result = await invoke('generate_totp_code', { profile_id: state.editorId });
+      state.editorTotpTest = result;
+    } catch (err) {
+      state.editorTotpTest = null;
+      toast('error', errMessage(err));
+    } finally {
+      state.editorTotpBusy = false;
+      setButtonBusy(button, false);
+      syncTotpEditorUI();
+    }
+  }
+
+  async function handleEditorTotpRemove() {
+    if (state.editorTotpBusy) return;
+    const hasStored = state.editorTotpHasSaved || state.editorTotpStored;
+    if (hasStored && state.editorId) {
+      const button = $('btn-totp-remove');
+      state.editorTotpBusy = true;
+      setButtonBusy(button, true, t('totp.removing'));
+      syncTotpEditorUI();
+      try {
+        const saved = await invoke('remove_profile_totp', { profile_id: state.editorId });
+        updateEditorSavedTotpItem(saved);
+        resetTotpEditorFields();
+        state.editorTotpTest = null;
+        renderEditorTotpTexts();
+        renderProfiles();
+        toast('success', t('totp.removedToast'));
+      } catch (err) {
+        toast('error', errMessage(err));
+      } finally {
+        state.editorTotpBusy = false;
+        setButtonBusy(button, false);
+        syncTotpEditorUI();
+      }
+      return;
+    }
+    resetTotpEditorFields();
+    state.editorTotpTest = null;
+    renderEditorTotpTexts();
+    syncTotpEditorUI();
+  }
+
   function renderEditorTexts(item) {
     const p = item ? item.profile : null;
     const hasSaved = Boolean(item && item.has_saved_password);
@@ -2749,12 +3038,18 @@
         ? t('editor.passwordSavedHint')
         : t('editor.passwordNoSavedHint')
       : t('editor.passwordHint');
+    renderEditorTotpTexts();
+    syncTotpEditorUI();
   }
 
   function openEditor(item) {
     state.editorOpen = true;
     state.editorId = item ? item.profile.id : null;
     const p = item ? item.profile : null;
+    state.editorTotpHasSaved = Boolean(item && item.has_saved_totp_secret);
+    state.editorTotpStored = Boolean(p && p.totp);
+    state.editorTotpTest = null;
+    state.editorTotpBusy = false;
 
     renderEditorTexts(item);
 
@@ -2764,6 +3059,15 @@
     $('pf-username').value = p ? p.username : '';
 
     $('pf-password').value = '';
+
+    const totp = p && p.totp ? p.totp : null;
+    $('pf-totp-enabled').checked = Boolean(totp);
+    $('pf-totp-secret').value = '';
+    $('pf-totp-issuer').value = totp && totp.issuer ? totp.issuer : '';
+    $('pf-totp-account').value = totp && totp.account ? totp.account : '';
+    setTotpDigitsValue(totp ? totp.digits : 6);
+    $('pf-totp-period').value = totp ? String(totp.period) : '30';
+    syncTotpEditorUI();
 
     $('pf-cert').value = p && p.server_cert ? p.server_cert : '';
     $('pf-authgroup').value = p && p.authgroup ? p.authgroup : '';
@@ -2783,6 +3087,10 @@
   function closeEditor() {
     state.editorOpen = false;
     state.editorId = null;
+    state.editorTotpTest = null;
+    state.editorTotpHasSaved = false;
+    state.editorTotpStored = false;
+    state.editorTotpBusy = false;
     $('profile-editor-panel').classList.add('hidden');
     $('profiles-list-panel').classList.remove('hidden');
   }
@@ -2980,6 +3288,34 @@
     const existing = state.editorId
       ? state.profiles.find((entry) => entry.profile.id === state.editorId)
       : null;
+
+    let totp = null;
+    let totpSecret = null;
+    if ($('pf-totp-enabled').checked) {
+      const digits = Number.parseInt($('pf-totp-digits').value, 10);
+      const period = Number.parseInt($('pf-totp-period').value, 10);
+      if (!Number.isFinite(period) || period < 15 || period > 300) {
+        toast('error', t('totp.periodError'));
+        $('pf-totp-period').focus();
+        return;
+      }
+      const secret = $('pf-totp-secret').value.trim();
+      if (!secret && !state.editorTotpHasSaved) {
+        toast('error', t('totp.secretRequired'));
+        $('pf-totp-secret').focus();
+        return;
+      }
+      const issuer = $('pf-totp-issuer').value.trim();
+      const account = $('pf-totp-account').value.trim();
+      totp = {
+        issuer: issuer ? issuer : null,
+        account: account ? account : null,
+        digits: Number.isFinite(digits) ? digits : 6,
+        period: period,
+      };
+      if (secret) totpSecret = secret;
+    }
+
     const profile = {
       id: state.editorId || '',
       name: $('pf-name').value,
@@ -2996,6 +3332,7 @@
       tags: tags,
       order: order,
       last_used_at: existing && existing.profile.last_used_at ? existing.profile.last_used_at : null,
+      totp: totp,
     };
     const password = $('pf-password').value;
     const savePassword = $('pf-save-password').checked;
@@ -3008,8 +3345,10 @@
         profile: profile,
         password: password ? password : null,
         save_password: Boolean(savePassword),
+        totp_secret: totpSecret,
       });
       $('pf-password').value = '';
+      $('pf-totp-secret').value = '';
       toast('success', wasEditing ? t('editor.toastUpdated') : t('editor.toastCreated'));
       closeEditor();
       await refreshProfiles();
@@ -4336,6 +4675,9 @@
     $('btn-editor-back').addEventListener('click', closeEditor);
     $('btn-editor-cancel').addEventListener('click', closeEditor);
     $('profile-form').addEventListener('submit', handleProfileSubmit);
+    $('pf-totp-enabled').addEventListener('change', syncTotpEditorUI);
+    $('btn-totp-test').addEventListener('click', handleEditorTotpTest);
+    $('btn-totp-remove').addEventListener('click', handleEditorTotpRemove);
     $('profile-search').addEventListener('input', (event) => {
       state.profileQuery = event.target.value;
       persistProfileView();
@@ -4370,6 +4712,7 @@
     // Modal prompt / OTP
     $('prompt-form').addEventListener('submit', handlePromptSubmit);
     $('prompt-cancel').addEventListener('click', handlePromptCancel);
+    $('btn-prompt-totp-fill').addEventListener('click', handlePromptTotpRefresh);
 
     // Modal impor
     $('btn-import-preview').addEventListener('click', handleImportPreview);
@@ -4502,11 +4845,7 @@
     const action = payload && typeof payload.action === 'string' ? payload.action : 'dashboard';
     if (action === 'prompt') {
       switchTab('dashboard');
-      const prompt = state.status ? state.status.prompt : null;
-      if (prompt) {
-        applyPromptTexts(prompt);
-        openModal('modal-prompt', $('prompt-input'));
-      }
+      syncPromptModal();
       return;
     }
     if (action === 'update') {

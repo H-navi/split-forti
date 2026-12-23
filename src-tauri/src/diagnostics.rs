@@ -125,15 +125,11 @@ static REDACTION_RULES: LazyLock<Vec<(Regex, &'static str)>> = LazyLock::new(|| 
     );
     let mut rules = Vec::new();
 
-    // Nilai JSON dengan key sensitif: {"password": "rahasia"}.
+    // Nilai JSON dengan key sensitif: {"password": "rahasia"} atau
+    // {"totp_secret": "..."} (termasuk variasi bersufiks/berawalan).
     let json_pattern = format!(
         r#"(?i)("(?:{keys})"\s*:\s*)"(?:\\.|[^"\\])*""#,
-        keys = concat!(
-            r"password|passwd|pwd|passcode|passphrase|secret|client_secret|",
-            r"otp|totp|mfa|token|access_token|refresh_token|id_token|api_key|",
-            r"apikey|session|session_id|sessionid|svpncookie|samlresponse|dsid|",
-            r"cookie|set-cookie|authorization|proxy-authorization"
-        )
+        keys = sensitive_keys
     );
     rules.push((Regex::new(&json_pattern).unwrap(), r#"${1}"[REDACTED]""#));
 
@@ -1013,9 +1009,10 @@ mod tests {
             "Set-Cookie: sessionid=session-cookie\n",
             "X-Fortinet-Auth-Token: topsecret-token\n",
             "otp=654321\n",
+            "totp_secret=GEZDGNBVGY3TQOJQ\n",
             "token: tok_123\n",
             "client_secret=\"shh-client-secret\"\n",
-            "{\"password\":\"jsonpass\",\"token\":\"jsontok\"}\n",
+            "{\"password\":\"jsonpass\",\"token\":\"jsontok\",\"totp_secret\":\"json-totp-secret\"}\n",
             "https://user:urlpass@example.com/path?access_token=urltok&x=1\n",
             "SVPNCOOKIE=forti-cookie-2\n",
             "-----BEGIN PRIVATE KEY-----\n",
@@ -1035,6 +1032,8 @@ mod tests {
             "session-cookie",
             "topsecret-token",
             "654321",
+            "GEZDGNBVGY3TQOJQ",
+            "json-totp-secret",
             "tok_123",
             "shh-client-secret",
             "jsonpass",

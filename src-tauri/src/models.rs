@@ -11,6 +11,8 @@ pub const DEFAULT_MTU: u16 = 1354;
 pub const MIN_MTU: u16 = 576;
 pub const MAX_MTU: u16 = 1500;
 pub const DEFAULT_INTERFACE: &str = "SplitFortiVPN";
+pub const DEFAULT_TOTP_DIGITS: u8 = 6;
+pub const DEFAULT_TOTP_PERIOD: u64 = 30;
 
 fn default_true() -> bool {
     true
@@ -87,7 +89,48 @@ impl FromStr for VpnProtocol {
     }
 }
 
-/// Profil VPN yang disimpan ke `profiles.json`. Tidak pernah memuat password.
+/// Metadata TOTP opsional per profil. Secret TIDAK pernah disimpan di sini;
+/// secret disimpan terpisah di Windows Credential Manager dengan kunci berbeda
+/// dari password.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct TotpConfig {
+    /// Nama penerbit/issuer (opsional, hanya metadata tampilan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub issuer: Option<String>,
+    /// Nama akun (opsional, hanya metadata tampilan).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub account: Option<String>,
+    /// Jumlah digit kode (default 6; didukung 6-8).
+    pub digits: u8,
+    /// Periode langkah waktu dalam detik (default 30).
+    pub period: u64,
+}
+
+impl Default for TotpConfig {
+    fn default() -> Self {
+        Self {
+            issuer: None,
+            account: None,
+            digits: DEFAULT_TOTP_DIGITS,
+            period: DEFAULT_TOTP_PERIOD,
+        }
+    }
+}
+
+/// Kode TOTP yang dihasilkan saat ini untuk ditampilkan ke pengguna.
+/// Kode bersifat sementara dan tidak pernah disimpan/log.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct TotpCode {
+    pub code: String,
+    pub digits: u8,
+    pub period: u64,
+    pub remaining_seconds: u64,
+    pub generated_at_ms: u64,
+}
+
+/// Profil VPN yang disimpan ke `profiles.json`. Tidak pernah memuat password
+/// maupun secret TOTP.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct VpnProfile {
     #[serde(default)]
@@ -128,6 +171,9 @@ pub struct VpnProfile {
     /// Waktu terakhir profil berhasil dipakai untuk koneksi (Unix ms).
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub last_used_at: Option<i64>,
+    /// Konfigurasi TOTP opsional (metadata saja; secret ada di Credential Manager).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub totp: Option<TotpConfig>,
 }
 
 impl Default for VpnProfile {
@@ -148,6 +194,7 @@ impl Default for VpnProfile {
             tags: Vec::new(),
             order: 0,
             last_used_at: None,
+            totp: None,
         }
     }
 }
@@ -286,11 +333,14 @@ pub struct LogEntry {
     pub line: String,
 }
 
-/// Profil yang dikirim ke UI beserta status ada/tidaknya password tersimpan.
+/// Profil yang dikirim ke UI beserta status ada/tidaknya password dan
+/// secret TOTP tersimpan. Secret-nya sendiri tidak pernah ikut dikirim.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ProfileListItem {
     pub profile: VpnProfile,
     pub has_saved_password: bool,
+    #[serde(default)]
+    pub has_saved_totp_secret: bool,
 }
 
 /// Pilihan koneksi saat satu berkas impor memuat beberapa profil VPN

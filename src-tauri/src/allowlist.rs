@@ -805,6 +805,9 @@ pub fn normalize_profile(mut profile: VpnProfile) -> Result<VpnProfile, String> 
     if profile.order < 0 {
         return Err("Urutan profil tidak boleh negatif".into());
     }
+    if let Some(config) = profile.totp.take() {
+        profile.totp = Some(crate::totp::normalize_config(config)?);
+    }
     Ok(profile)
 }
 
@@ -914,6 +917,7 @@ mod tests {
             tags: Vec::new(),
             order: 0,
             last_used_at: None,
+            totp: None,
         }
     }
 
@@ -1171,6 +1175,27 @@ mod tests {
         let mut long_tag = sample_profile();
         long_tag.tags = vec!["t".repeat(33)];
         assert!(normalize_profile(long_tag).is_err());
+
+        let mut with_totp = sample_profile();
+        with_totp.totp = Some(crate::models::TotpConfig {
+            issuer: Some("  Kantor  ".into()),
+            account: Some("  budi@example.com ".into()),
+            digits: 8,
+            period: 60,
+        });
+        let normalized = normalize_profile(with_totp).unwrap();
+        let totp = normalized.totp.unwrap();
+        assert_eq!(totp.issuer.as_deref(), Some("Kantor"));
+        assert_eq!(totp.account.as_deref(), Some("budi@example.com"));
+        assert_eq!(totp.digits, 8);
+        assert_eq!(totp.period, 60);
+
+        let mut bad_totp = sample_profile();
+        bad_totp.totp = Some(crate::models::TotpConfig {
+            digits: 4,
+            ..crate::models::TotpConfig::default()
+        });
+        assert!(normalize_profile(bad_totp).is_err());
     }
 
     #[test]

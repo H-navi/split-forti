@@ -1971,6 +1971,70 @@ select option {
   white-space: pre-wrap;
 }
 
+.prompt-totp {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: 8px;
+  padding: 10px 12px;
+  border-radius: 10px;
+  border: 1px solid rgba(34, 211, 238, 0.3);
+  background: rgba(34, 211, 238, 0.08);
+}
+
+.prompt-totp .hint {
+  color: var(--text-soft);
+  font-size: 12.5px;
+}
+
+.totp-section {
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+  padding: 14px 16px;
+  border: 1px solid var(--border);
+  border-radius: 12px;
+  background: rgba(7, 13, 25, 0.32);
+}
+
+.totp-head {
+  display: flex;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 12px 18px;
+  flex-wrap: wrap;
+}
+
+.totp-head h3 {
+  margin: 0 0 5px;
+  font-size: 14px;
+  font-weight: 700;
+}
+
+.totp-head .hint {
+  margin: 0;
+  max-width: 660px;
+}
+
+.totp-actions {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  flex-wrap: wrap;
+}
+
+.totp-test-result {
+  margin: 0;
+  padding: 10px 12px;
+  border-radius: 9px;
+  border: 1px solid rgba(52, 211, 153, 0.3);
+  background: var(--success-soft);
+  color: var(--text);
+  font-family: var(--mono);
+  font-size: 13px;
+  overflow-wrap: anywhere;
+}
+
 .import-source {
   display: flex;
   align-items: center;

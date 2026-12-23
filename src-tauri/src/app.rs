@@ -27,7 +27,8 @@ use crate::engine::{SessionSpec, StatusObserver, VpnEngine};
 use crate::importers::{parse_import_all_with, parse_import_with, ImportOptions};
 use crate::models::{
     AllowlistPreview, AppInfo, AppSettings, Bootstrap, ConnectionPhase, ImportAllResult,
-    ImportCommitResult, ImportPreview, LogEntry, ProfileListItem, VpnProfile, VpnStatus,
+    ImportCommitResult, ImportPreview, LogEntry, ProfileListItem, TotpCode, VpnProfile,
+    VpnStatus,
 };
 use crate::network::NetworkConfigurator;
 use crate::paths::{self, AppPaths, ResourcePaths};
@@ -614,11 +615,20 @@ impl AppState {
         }
     }
 
+    fn has_saved_totp_secret(&self, profile_id: &str) -> bool {
+        match self.credentials.get_totp_secret(profile_id) {
+            Ok(Some(secret)) => !secret.trim().is_empty(),
+            _ => false,
+        }
+    }
+
     fn list_item(&self, profile: VpnProfile) -> ProfileListItem {
         let has_saved_password = self.has_saved_password(&profile.id);
+        let has_saved_totp_secret = self.has_saved_totp_secret(&profile.id);
         ProfileListItem {
             profile,
             has_saved_password,
+            has_saved_totp_secret,
         }
     }
 
@@ -658,17 +668,145 @@ impl AppState {
     /// global untuk semua profil sehingga tidak lagi disimpan di profil.
     pub fn save_profile(
         &self,
+        profile: VpnProfile,
+        password: Option<String>,
+        save_password: bool,
+    ) -> Result<ProfileListItem, String> {
+        self.save_profile_with_totp(profile, password, save_password, None)
+    }
+
+    /// Simpan profil beserta password dan (opsional) secret TOTP baru.
+    ///
+    /// Secret TOTP hanya diterima lewat parameter ini dan langsung disimpan ke
+    /// Credential Manager dengan kunci terpisah; tidak pernah masuk `profiles.json`.
+    /// Bila `profile.totp` kosong, secret TOTP tersimpan dihapus. Bila
+    /// `totp_secret` kosong sedangkan `profile.totp` ada, secret lama dipertahankan.
+    pub fn save_profile_with_totp(
+        &self,
         mut profile: VpnProfile,
         password: Option<String>,
         save_password: bool,
+        totp_secret: Option<String>,
     ) -> Result<ProfileListItem, String> {
         profile.id = profile.id.trim().to_string();
         profile.split_routes.clear();
         profile.internal_domains.clear();
         let normalized = normalize_profile(profile)?;
+
+        let new_secret = totp_secret
+            .map(|secret| secret.trim().to_string())
+            .filter(|secret| !secret.is_empty());
+        let existing_secret = !normalized.id.is_empty()
+            && self.has_saved_totp_secret(&normalized.id);
+        if let Some(secret) = new_secret.as_deref() {
+            crate::totp::validate_secret(secret)?;
+            if normalized.totp.is_none() {
+                return Err(
+                    "Konfigurasi TOTP belum diaktifkan; aktifkan TOTP sebelum menyimpan secret"
+                        .into(),
+                );
+            }
+        }
+        if normalized.totp.is_some() && new_secret.is_none() && !existing_secret {
+            return Err("Secret TOTP wajib diisi untuk mengaktifkan TOTP".into());
+        }
+
         let saved = self.lock_profiles().upsert(normalized)?;
         self.apply_password(&saved.id, password, save_password)?;
+        let totp_result = if saved.totp.is_none() {
+            self.credentials.delete_totp_secret(&saved.id)
+        } else if let Some(secret) = new_secret.as_deref() {
+            self.credentials.set_totp_secret(&saved.id, secret)
+        } else {
+            Ok(())
+        };
+        if let Err(error) = totp_result {
+            return Err(format!(
+                "Profil tersimpan, tetapi gagal menyimpan secret TOTP: {error}"
+            ));
+        }
         Ok(self.list_item(saved))
+    }
+
+    /// Hapus konfigurasi dan secret TOTP tersimpan untuk sebuah profil.
+    pub fn remove_profile_totp(&self, profile_id: &str) -> Result<ProfileListItem, String> {
+        let id = profile_id.trim();
+        let mut profile = {
+            let store = self.lock_profiles();
+            store
+                .get(id)
+                .cloned()
+                .ok_or_else(|| format!("Profil tidak ditemukan: {id}"))?
+        };
+        profile.totp = None;
+        let saved = self.lock_profiles().upsert(profile)?;
+        self.credentials.delete_totp_secret(&saved.id).map_err(|error| {
+            format!("Profil tersimpan, tetapi gagal menghapus secret TOTP: {error}")
+        })?;
+        self.app_log("app", "TOTP dihapus untuk profil yang dipilih.");
+        Ok(self.list_item(saved))
+    }
+
+    /// Hasilkan kode TOTP saat ini untuk profil. Secret tidak pernah dikembalikan.
+    pub fn current_totp_code(&self, profile_id: &str) -> Result<TotpCode, String> {
+        let id = profile_id.trim();
+        let config = {
+            let store = self.lock_profiles();
+            let profile = store
+                .get(id)
+                .ok_or_else(|| format!("Profil tidak ditemukan: {id}"))?;
+            profile
+                .totp
+                .clone()
+                .ok_or_else(|| "Profil ini belum mengaktifkan TOTP".to_string())?
+        };
+        let secret = self
+            .credentials
+            .get_totp_secret(id)
+            .map_err(|error| format!("Gagal membaca secret TOTP tersimpan: {error}"))?
+            .filter(|secret| !secret.trim().is_empty())
+            .ok_or_else(|| "Secret TOTP belum tersimpan untuk profil ini".to_string())?;
+        let now = now_ms();
+        let timestamp_secs = now / 1000;
+        let code = crate::totp::generate_code(&secret, timestamp_secs, config.digits, config.period)?;
+        let remaining_seconds = crate::totp::remaining_seconds(timestamp_secs, config.period)?;
+        Ok(TotpCode {
+            code,
+            digits: config.digits,
+            period: config.period,
+            remaining_seconds,
+            generated_at_ms: now,
+        })
+    }
+
+    /// Verifikasi kode TOTP terhadap secret tersimpan dengan toleransi
+    /// pergeseran jam kecil (±1 langkah).
+    pub fn verify_totp_code(&self, profile_id: &str, code: &str) -> Result<bool, String> {
+        let id = profile_id.trim();
+        let config = {
+            let store = self.lock_profiles();
+            let profile = store
+                .get(id)
+                .ok_or_else(|| format!("Profil tidak ditemukan: {id}"))?;
+            profile
+                .totp
+                .clone()
+                .ok_or_else(|| "Profil ini belum mengaktifkan TOTP".to_string())?
+        };
+        let secret = self
+            .credentials
+            .get_totp_secret(id)
+            .map_err(|error| format!("Gagal membaca secret TOTP tersimpan: {error}"))?
+            .filter(|secret| !secret.trim().is_empty())
+            .ok_or_else(|| "Secret TOTP belum tersimpan untuk profil ini".to_string())?;
+        crate::totp::verify_code(
+            &secret,
+            code,
+            now_ms() / 1000,
+            config.digits,
+            config.period,
+            crate::totp::DEFAULT_SKEW_STEPS,
+        )
     }
 
     /// Allowlist global yang berlaku untuk semua profil.
@@ -727,12 +865,18 @@ impl AppState {
                 format!("Peringatan: gagal menghapus password tersimpan profil: {e}"),
             );
         }
+        if let Err(e) = self.credentials.delete_totp_secret(id) {
+            self.app_log(
+                "app",
+                format!("Peringatan: gagal menghapus secret TOTP tersimpan profil: {e}"),
+            );
+        }
         self.clear_last_profile_if(id);
         Ok(())
     }
 
-    /// Duplikasi profil dengan ID baru. Kredensial (password/secret) tidak
-    /// pernah disalin: profil baru selalu mulai tanpa password tersimpan.
+    /// Duplikasi profil dengan ID baru. Kredensial (password/secret TOTP) tidak
+    /// pernah disalin: profil baru selalu mulai tanpa password/TOTP tersimpan.
     pub fn duplicate_profile(&self, id: &str) -> Result<ProfileListItem, String> {
         let mut store = self.lock_profiles();
         let source = store
@@ -752,9 +896,10 @@ impl AppState {
         copy.last_used_at = None;
         copy.split_routes.clear();
         copy.internal_domains.clear();
+        copy.totp = None;
         let normalized = normalize_profile(copy)?;
-        // Simpan tanpa menyentuh Credential Manager agar password tidak
-        // pernah tersalin ke profil baru.
+        // Simpan tanpa menyentuh Credential Manager agar password dan secret
+        // TOTP tidak pernah tersalin ke profil baru.
         let saved = store.upsert(normalized)?;
         Ok(self.list_item(saved))
     }
@@ -1540,7 +1685,7 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::credentials::MemoryCredentialStore;
-    use crate::models::{PromptKind, ReconnectPhase, VpnProtocol};
+    use crate::models::{PromptKind, ReconnectPhase, TotpConfig, VpnProtocol};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
     use tempfile::tempdir;
@@ -3632,6 +3777,228 @@ set-routes = 1
         assert_eq!(h.state.allowlist(), before_allowlist);
         assert_eq!(h.state.list_profiles(), before_profiles);
         assert_eq!(h.state.settings(), before_settings);
+    }
+
+    #[test]
+    fn totp_secret_is_stored_separately_and_never_leaks() {
+        let h = Harness::new(true, false);
+        h.state
+            .set_allowlist("10.0.0.0/8\n.corp.local\n")
+            .unwrap();
+        let secret = "JBSWY3DPEHPK3PXP";
+        let mut draft = h.draft("Kantor", "vpn.example.com:443");
+        draft.totp = Some(TotpConfig {
+            issuer: Some("  Kantor Pusat  ".into()),
+            account: Some("  budi@example.com ".into()),
+            digits: 6,
+            period: 30,
+        });
+        let before_logs = h.logs.snapshot().len();
+        let item = h
+            .state
+            .save_profile_with_totp(
+                draft,
+                Some("password-terpisah".into()),
+                true,
+                Some(secret.into()),
+            )
+            .unwrap();
+        assert!(item.has_saved_password);
+        assert!(item.has_saved_totp_secret);
+        let config = item.profile.totp.as_ref().unwrap();
+        assert_eq!(config.issuer.as_deref(), Some("Kantor Pusat"));
+        assert_eq!(config.account.as_deref(), Some("budi@example.com"));
+        assert_eq!(config.digits, 6);
+        assert_eq!(config.period, 30);
+
+        // Password dan secret TOTP memakai entri Credential Manager terpisah.
+        assert_eq!(
+            h.credentials
+                .get_password(&item.profile.id)
+                .unwrap()
+                .as_deref(),
+            Some("password-terpisah")
+        );
+        assert_eq!(
+            h.credentials
+                .get_totp_secret(&item.profile.id)
+                .unwrap()
+                .as_deref(),
+            Some(secret)
+        );
+
+        // Secret tidak pernah muncul di profiles.json, item UI, log, atau ekspor.
+        let json = fs::read_to_string(h.state.paths().profiles_path.clone()).unwrap();
+        assert!(json.contains("\"totp\""), "{json}");
+        assert!(!json.contains(secret), "{json}");
+        assert!(!json.contains("password-terpisah"), "{json}");
+        let item_json = serde_json::to_string(&h.state.list_profiles()).unwrap();
+        assert!(!item_json.contains(secret), "{item_json}");
+        let logs_text = h
+            .logs
+            .snapshot()
+            .into_iter()
+            .map(|entry| entry.line)
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(!logs_text.contains(secret), "{logs_text}");
+        for entry in h.logs.snapshot().iter().skip(before_logs) {
+            assert!(!entry.line.contains(secret));
+        }
+
+        // Kode TOTP bisa dihasilkan/diverifikasi tanpa mengembalikan secret.
+        let code = h.state.current_totp_code(&item.profile.id).unwrap();
+        assert_eq!(code.code.len(), 6);
+        assert_eq!(code.digits, 6);
+        assert_eq!(code.period, 30);
+        assert!((1..=30).contains(&code.remaining_seconds));
+        assert!(h.state.verify_totp_code(&item.profile.id, &code.code).unwrap());
+        assert!(!h.state.verify_totp_code(&item.profile.id, "000000").unwrap());
+        let code_json = serde_json::to_string(&code).unwrap();
+        assert!(!code_json.contains(secret));
+
+        // Mengedit profil dengan secret kosong mempertahankan secret lama.
+        let mut edited = item.profile.clone();
+        edited.name = "Kantor Baru".into();
+        let updated = h
+            .state
+            .save_profile_with_totp(edited, None, true, None)
+            .unwrap();
+        assert_eq!(updated.profile.name, "Kantor Baru");
+        assert!(updated.has_saved_totp_secret);
+        assert_eq!(
+            h.credentials
+                .get_totp_secret(&item.profile.id)
+                .unwrap()
+                .as_deref(),
+            Some(secret)
+        );
+
+        // Duplikasi tidak menyalin konfigurasi maupun secret TOTP.
+        let copy = h.state.duplicate_profile(&item.profile.id).unwrap();
+        assert!(!copy.has_saved_totp_secret);
+        assert!(copy.profile.totp.is_none());
+        assert_eq!(h.credentials.get_totp_secret(&copy.profile.id).unwrap(), None);
+        h.state.delete_profile(&copy.profile.id).unwrap();
+
+        // Log yang (seandainya) memuat label secret tetap diredaksi pada ekspor
+        // dan diagnostics bundle sehingga secret tidak bocor.
+        h.logs.push(LogEntry {
+            timestamp_ms: 1_700_000_000_000,
+            stream: "app".into(),
+            line: format!("totp_secret={secret}"),
+        });
+        h.logs.push(LogEntry {
+            timestamp_ms: 1_700_000_001_000,
+            stream: "stdout".into(),
+            line: format!("{{\"totp_secret\":\"{secret}\",\"password\":\"password-terpisah\"}}"),
+        });
+        let exported = h.state.export_logs(None, None);
+        assert!(!exported.content.contains(secret), "{}", exported.content);
+        assert!(!exported.content.contains("password-terpisah"));
+        let bundle = h.state.build_diagnostics_bundle(&SystemNetworkSnapshot {
+            adapter: String::new(),
+            routes: String::new(),
+            nrpt: String::new(),
+        });
+        assert!(!bundle.content.contains(secret), "{}", bundle.content);
+        assert!(!bundle.content.contains("password-terpisah"));
+        assert!(bundle.summary.redaction_count >= 2);
+
+        // Menghapus TOTP menghapus metadata dan secret tersimpan.
+        let removed = h.state.remove_profile_totp(&item.profile.id).unwrap();
+        assert!(!removed.has_saved_totp_secret);
+        assert!(removed.profile.totp.is_none());
+        assert_eq!(h.credentials.get_totp_secret(&item.profile.id).unwrap(), None);
+        assert!(h
+            .state
+            .current_totp_code(&item.profile.id)
+            .unwrap_err()
+            .contains("belum mengaktifkan TOTP"));
+    }
+
+    #[test]
+    fn totp_validation_and_cleanup_are_safe() {
+        let h = Harness::new(true, false);
+        let secret = "JBSWY3DPEHPK3PXP";
+
+        // Secret tidak valid ditolak sebelum profil tersimpan dan tidak digemakan.
+        let invalid_secret = "JBSWY3DPEHPK3PXP!rahasia-bocor";
+        let mut draft = h.draft("Kantor", "vpn.example.com:443");
+        draft.totp = Some(TotpConfig::default());
+        let err = h
+            .state
+            .save_profile_with_totp(draft, None, true, Some(invalid_secret.into()))
+            .unwrap_err();
+        assert!(err.contains("Base32"), "{err}");
+        assert!(!err.contains("rahasia-bocor"), "{err}");
+        assert!(h.state.list_profiles().is_empty());
+
+        // TOTP aktif tanpa secret ditolak.
+        let mut draft = h.draft("Kantor", "vpn.example.com:443");
+        draft.totp = Some(TotpConfig::default());
+        let err = h
+            .state
+            .save_profile_with_totp(draft, None, true, None)
+            .unwrap_err();
+        assert!(err.contains("Secret TOTP wajib diisi"), "{err}");
+        assert!(h.state.list_profiles().is_empty());
+
+        // Secret tanpa konfigurasi TOTP ditolak.
+        let draft = h.draft("Kantor", "vpn.example.com:443");
+        let err = h
+            .state
+            .save_profile_with_totp(draft, None, true, Some(secret.into()))
+            .unwrap_err();
+        assert!(err.contains("belum diaktifkan"), "{err}");
+        assert!(h.state.list_profiles().is_empty());
+
+        // Batas digit/periode divalidasi dan tidak ada profil tersimpan.
+        let mut draft = h.draft("Kantor", "vpn.example.com:443");
+        draft.totp = Some(TotpConfig {
+            digits: 9,
+            ..TotpConfig::default()
+        });
+        assert!(h
+            .state
+            .save_profile_with_totp(draft, None, true, Some(secret.into()))
+            .is_err());
+        assert!(h.state.list_profiles().is_empty());
+
+        // Menyimpan ulang tanpa TOTP menghapus secret; menghapus profil juga
+        // membersihkan secret TOTP.
+        let mut draft = h.draft("Kantor", "vpn.example.com:443");
+        draft.totp = Some(TotpConfig::default());
+        let item = h
+            .state
+            .save_profile_with_totp(draft, None, true, Some(secret.into()))
+            .unwrap();
+        assert!(item.has_saved_totp_secret);
+        assert_eq!(
+            h.credentials
+                .get_totp_secret(&item.profile.id)
+                .unwrap()
+                .as_deref(),
+            Some(secret)
+        );
+        let mut disabled = item.profile.clone();
+        disabled.totp = None;
+        let saved = h
+            .state
+            .save_profile_with_totp(disabled, None, true, None)
+            .unwrap();
+        assert!(!saved.has_saved_totp_secret);
+        assert_eq!(h.credentials.get_totp_secret(&item.profile.id).unwrap(), None);
+
+        let mut with_totp = saved.profile.clone();
+        with_totp.totp = Some(TotpConfig::default());
+        let item = h
+            .state
+            .save_profile_with_totp(with_totp, None, true, Some(secret.into()))
+            .unwrap();
+        h.state.delete_profile(&item.profile.id).unwrap();
+        assert_eq!(h.credentials.get_totp_secret(&item.profile.id).unwrap(), None);
+        assert!(h.state.list_profiles().is_empty());
     }
 
     #[test]

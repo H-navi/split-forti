@@ -754,6 +754,22 @@ mod tests {
         assert!(!lower.contains("last_profile_id"), "{text}");
         assert!(!lower.contains("split_routes"), "{text}");
         assert!(!lower.contains("internal_domains"), "{text}");
+
+        // Metadata TOTP boleh ikut backup, tetapi secret tidak pernah ada di
+        // struct backup karena secret hanya hidup di Credential Manager.
+        let mut with_totp = sample_profile("TOTP", "vpn3.example.com:443");
+        with_totp.totp = Some(crate::models::TotpConfig {
+            issuer: Some("Kantor".into()),
+            account: Some("budi".into()),
+            digits: 6,
+            period: 30,
+        });
+        let doc = build_backup(&[with_totp], &allowlist, &settings, "0.2.0", 2);
+        let text = serialize_backup(&doc).unwrap();
+        assert!(text.contains("\"totp\""), "{text}");
+        assert!(text.contains("\"issuer\": \"Kantor\""), "{text}");
+        assert!(!text.contains("secret"), "{text}");
+        assert!(!text.contains("password"), "{text}");
     }
 
     #[test]

@@ -280,6 +280,10 @@
         'Duplicate profile "{name}"? A new profile will be created with a new ID. Saved passwords/credentials are not copied; enter the password again if needed.',
       'profiles.duplicateConfirm': 'Duplicate Profile',
       'profiles.duplicated': 'Profile "{name}" duplicated. Enter the password again if needed.',
+      'profiles.savedTotp': 'TOTP saved',
+      'profiles.totpSecretMissing': 'TOTP secret missing',
+      'profiles.totpLabel': 'TOTP',
+      'profiles.totpSummary': '{digits} digits · {period}s',
 
       'editor.addTitle': 'Add Profile',
       'editor.editTitle': 'Edit Profile',
@@ -328,6 +332,36 @@
         'Lower numbers appear first. Leave 0 or blank to place new profiles at the end.',
       'field.noDtls': 'Disable DTLS (`--no-dtls`)',
       'field.savePassword': 'Save password to Windows Credential Manager',
+      'totp.sectionTitle': 'TOTP / 2FA',
+      'totp.sectionHint':
+        'Optional. Generate one-time codes from a Base32 TOTP secret stored in Windows Credential Manager.',
+      'totp.enable': 'Enable TOTP for this profile',
+      'totp.secretLabel': 'TOTP Secret (Base32)',
+      'totp.secretPlaceholder': 'e.g. JBSWY3DPEHPK3PXP',
+      'totp.secretHint':
+        'The secret is stored separately in Windows Credential Manager, never in profiles.json or logs. It is never shown again after saving.',
+      'totp.secretSavedPlaceholder': 'Leave blank to keep the saved TOTP secret',
+      'totp.secretSavedHint':
+        'A TOTP secret is already saved for this profile. Leave blank to keep it, or enter a new secret to replace it. The saved secret is never shown again.',
+      'totp.issuerLabel': 'Issuer (optional)',
+      'totp.issuerPlaceholder': 'e.g. Head Office',
+      'totp.accountLabel': 'Account (optional)',
+      'totp.accountPlaceholder': 'e.g. budi@example.com or VPN',
+      'totp.digitsLabel': 'Digits',
+      'totp.periodLabel': 'Period (seconds)',
+      'totp.periodHint': 'Default 30 seconds. Supported range 15-300 seconds.',
+      'totp.periodError': 'TOTP period must be a number between 15 and 300 seconds.',
+      'totp.secretRequired': 'Enter a Base32 TOTP secret to enable TOTP.',
+      'totp.statusNotConfigured': 'TOTP not configured',
+      'totp.statusNeedsSecret': 'TOTP enabled; enter a secret to save',
+      'totp.statusActive': 'TOTP active (secret saved)',
+      'totp.statusDisabledWillRemove': 'TOTP will be removed when you save',
+      'totp.testButton': 'Test Code',
+      'totp.testing': 'Generating...',
+      'totp.testResult': 'Current code: {code} (valid about {seconds}s).',
+      'totp.removeButton': 'Remove TOTP',
+      'totp.removing': 'Removing...',
+      'totp.removedToast': 'TOTP configuration and saved secret removed.',
       'editor.allowlistHint':
         'The internal pages allowlist (domains, URLs, IPs, or CIDRs) is global for all profiles and is managed under **Allowlist**.',
 
@@ -571,6 +605,7 @@
       'connect.passwordRequired': 'A password is required for profiles without a saved password.',
       'connect.submit': 'Connect',
       'connect.savePassword': 'Save password to Windows Credential Manager',
+      'connect.totpReady': 'Saved TOTP code will be offered when the server asks for an OTP.',
 
       'prompt.verifyTitle': 'Verification Required',
       'prompt.otpTitle': 'Verification Code (OTP)',
@@ -585,6 +620,10 @@
       'prompt.answerPlaceholder': 'Type your answer',
       'prompt.enterAnswer': 'Enter an answer first.',
       'prompt.sending': 'Sending...',
+      'prompt.totpRefresh': 'Refresh TOTP Code',
+      'prompt.totpRefreshing': 'Refreshing...',
+      'prompt.totpFilled':
+        'TOTP {code} for {profile} from the saved secret (valid about {seconds}s). You can edit it manually if needed.',
 
       'import.title': 'Import Configuration',
       'import.intro':
@@ -1006,6 +1045,10 @@
       'profiles.duplicateConfirm': 'Duplikasi Profil',
       'profiles.duplicated':
         'Profil "{name}" berhasil diduplikasi. Isi ulang password bila perlu.',
+      'profiles.savedTotp': 'TOTP tersimpan',
+      'profiles.totpSecretMissing': 'Secret TOTP belum ada',
+      'profiles.totpLabel': 'TOTP',
+      'profiles.totpSummary': '{digits} digit · {period} detik',
 
       'editor.addTitle': 'Tambah Profil',
       'editor.editTitle': 'Edit Profil',
@@ -1055,6 +1098,36 @@
         'Angka lebih kecil tampil lebih dulu. Biarkan 0 atau kosong agar profil baru diletakkan di akhir.',
       'field.noDtls': 'Nonaktifkan DTLS (`--no-dtls`)',
       'field.savePassword': 'Simpan password ke Windows Credential Manager',
+      'totp.sectionTitle': 'TOTP / 2FA',
+      'totp.sectionHint':
+        'Opsional. Hasilkan kode sekali pakai dari secret TOTP Base32 yang disimpan di Windows Credential Manager.',
+      'totp.enable': 'Aktifkan TOTP untuk profil ini',
+      'totp.secretLabel': 'Secret TOTP (Base32)',
+      'totp.secretPlaceholder': 'mis. JBSWY3DPEHPK3PXP',
+      'totp.secretHint':
+        'Secret disimpan terpisah di Windows Credential Manager, tidak pernah di profiles.json atau log. Secret tidak ditampilkan lagi setelah disimpan.',
+      'totp.secretSavedPlaceholder': 'Kosongkan untuk mempertahankan secret TOTP tersimpan',
+      'totp.secretSavedHint':
+        'Secret TOTP sudah tersimpan untuk profil ini. Kosongkan untuk mempertahankannya, atau isi secret baru untuk mengganti. Secret tersimpan tidak pernah ditampilkan lagi.',
+      'totp.issuerLabel': 'Issuer (opsional)',
+      'totp.issuerPlaceholder': 'mis. Kantor Pusat',
+      'totp.accountLabel': 'Akun (opsional)',
+      'totp.accountPlaceholder': 'mis. budi@example.com atau VPN',
+      'totp.digitsLabel': 'Digit',
+      'totp.periodLabel': 'Periode (detik)',
+      'totp.periodHint': 'Default 30 detik. Rentang yang didukung 15-300 detik.',
+      'totp.periodError': 'Periode TOTP harus berupa angka antara 15 dan 300 detik.',
+      'totp.secretRequired': 'Masukkan secret TOTP Base32 untuk mengaktifkan TOTP.',
+      'totp.statusNotConfigured': 'TOTP belum diatur',
+      'totp.statusNeedsSecret': 'TOTP aktif; masukkan secret untuk disimpan',
+      'totp.statusActive': 'TOTP aktif (secret tersimpan)',
+      'totp.statusDisabledWillRemove': 'TOTP akan dihapus saat Anda menyimpan',
+      'totp.testButton': 'Uji Kode',
+      'totp.testing': 'Membuat kode...',
+      'totp.testResult': 'Kode saat ini: {code} (berlaku sekitar {seconds} detik).',
+      'totp.removeButton': 'Hapus TOTP',
+      'totp.removing': 'Menghapus...',
+      'totp.removedToast': 'Konfigurasi dan secret TOTP tersimpan berhasil dihapus.',
       'editor.allowlistHint':
         'Allowlist halaman internal (domain, URL, IP, atau CIDR) berlaku global untuk semua profil dan diatur di menu **Allowlist**.',
 
@@ -1299,6 +1372,7 @@
       'connect.passwordRequired': 'Password wajib diisi untuk profil yang belum memiliki password tersimpan.',
       'connect.submit': 'Hubungkan',
       'connect.savePassword': 'Simpan password ke Windows Credential Manager',
+      'connect.totpReady': 'Kode TOTP tersimpan akan ditawarkan saat server meminta OTP.',
 
       'prompt.verifyTitle': 'Verifikasi Diperlukan',
       'prompt.otpTitle': 'Kode Verifikasi (OTP)',
@@ -1313,6 +1387,10 @@
       'prompt.answerPlaceholder': 'Ketik jawaban',
       'prompt.enterAnswer': 'Masukkan jawaban terlebih dahulu.',
       'prompt.sending': 'Mengirim...',
+      'prompt.totpRefresh': 'Muat Ulang Kode TOTP',
+      'prompt.totpRefreshing': 'Memuat ulang...',
+      'prompt.totpFilled':
+        'TOTP {code} untuk {profile} dari secret tersimpan (berlaku sekitar {seconds} detik). Anda tetap bisa mengeditnya manual bila perlu.',
 
       'import.title': 'Impor Konfigurasi',
       'import.intro':

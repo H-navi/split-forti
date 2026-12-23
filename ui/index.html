@@ -300,6 +300,52 @@
               </label>
             </div>
 
+            <div class="totp-section" id="profile-totp-section">
+              <div class="totp-head">
+                <div>
+                  <h3 data-i18n="totp.sectionTitle">TOTP / 2FA</h3>
+                  <p class="hint" data-i18n="totp.sectionHint">Optional. Generate one-time codes from a Base32 TOTP secret stored in Windows Credential Manager.</p>
+                </div>
+                <label class="check">
+                  <input type="checkbox" id="pf-totp-enabled" />
+                  <span data-i18n="totp.enable">Enable TOTP for this profile</span>
+                </label>
+              </div>
+              <div class="form-grid" id="pf-totp-fields">
+                <div class="field">
+                  <label for="pf-totp-secret" data-i18n="totp.secretLabel">TOTP Secret (Base32)</label>
+                  <input id="pf-totp-secret" type="password" autocomplete="new-password" spellcheck="false" data-i18n-placeholder="totp.secretPlaceholder" placeholder="e.g. JBSWY3DPEHPK3PXP" />
+                  <span class="hint" id="pf-totp-secret-hint" data-i18n="totp.secretHint">The secret is stored separately in Windows Credential Manager, never in profiles.json or logs. It is never shown again after saving.</span>
+                </div>
+                <div class="field">
+                  <label for="pf-totp-issuer" data-i18n="totp.issuerLabel">Issuer (optional)</label>
+                  <input id="pf-totp-issuer" type="text" maxlength="80" autocomplete="off" data-i18n-placeholder="totp.issuerPlaceholder" placeholder="e.g. Head Office" />
+                </div>
+                <div class="field">
+                  <label for="pf-totp-account" data-i18n="totp.accountLabel">Account (optional)</label>
+                  <input id="pf-totp-account" type="text" maxlength="120" autocomplete="off" data-i18n-placeholder="totp.accountPlaceholder" placeholder="e.g. budi@example.com or VPN" />
+                </div>
+                <div class="field">
+                  <label for="pf-totp-digits" data-i18n="totp.digitsLabel">Digits</label>
+                  <select id="pf-totp-digits">
+                    <option value="6">6</option>
+                    <option value="8">8</option>
+                  </select>
+                </div>
+                <div class="field">
+                  <label for="pf-totp-period" data-i18n="totp.periodLabel">Period (seconds)</label>
+                  <input id="pf-totp-period" type="number" min="15" max="300" step="1" value="30" />
+                  <span class="hint" data-i18n="totp.periodHint">Default 30 seconds. Supported range 15-300 seconds.</span>
+                </div>
+              </div>
+              <div class="totp-actions">
+                <span id="pf-totp-status" class="badge neutral" data-i18n="totp.statusNotConfigured">TOTP not configured</span>
+                <button type="button" class="btn ghost small" id="btn-totp-test" data-i18n="totp.testButton" disabled>Test Code</button>
+                <button type="button" class="btn ghost small danger" id="btn-totp-remove" data-i18n="totp.removeButton" disabled>Remove TOTP</button>
+              </div>
+              <p class="totp-test-result hidden" id="totp-test-result" role="status"></p>
+            </div>
+
             <p class="hint" data-i18n="editor.allowlistHint">The internal pages allowlist (domains, URLs, IPs, or CIDRs) is global for all profiles and is managed under **Allowlist**.</p>
 
             <div class="form-actions">
@@ -622,6 +668,10 @@
           <label for="prompt-input" id="prompt-label" data-i18n="prompt.label">Verification code</label>
           <input id="prompt-input" type="text" autocomplete="one-time-code" spellcheck="false" />
           <span class="hint" data-i18n="prompt.hint">The answer is sent directly to `openconnect` and is not written to the log.</span>
+        </div>
+        <div class="prompt-totp hidden" id="prompt-totp">
+          <span class="hint" id="prompt-totp-hint" role="status"></span>
+          <button type="button" class="btn ghost small" id="btn-prompt-totp-fill" data-i18n="prompt.totpRefresh">Refresh TOTP Code</button>
         </div>
       </div>
       <div class="modal-foot">

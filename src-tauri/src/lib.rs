@@ -23,6 +23,7 @@ pub mod reconnect;
 pub mod runtime_info;
 pub mod settings;
 pub mod store;
+pub mod totp;
 pub mod update;
 
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
@@ -49,8 +50,8 @@ use crate::engine::StatusObserver;
 use crate::netdiag::NetworkDiagnosticsReport;
 use crate::models::{
     AllowlistPreview, AppInfo, AppSettings, Bootstrap, ConnectionPhase, ImportAllResult,
-    ImportCommitResult, ImportPreview, LogEntry, ProfileListItem, ReconnectPhase, UpdateInfo,
-    VpnProfile, VpnStatus,
+    ImportCommitResult, ImportPreview, LogEntry, ProfileListItem, ReconnectPhase, TotpCode,
+    UpdateInfo, VpnProfile, VpnStatus,
 };
 use crate::network::{is_elevated, NetworkConfigurator, WindowsNrpt};
 use crate::notifications::{
@@ -716,10 +717,32 @@ fn save_profile(
     profile: VpnProfile,
     password: Option<String>,
     save_password: bool,
+    totp_secret: Option<String>,
 ) -> Result<ProfileListItem, String> {
-    let saved = app.inner.save_profile(profile, password, save_password)?;
+    let saved = app
+        .inner
+        .save_profile_with_totp(profile, password, save_password, totp_secret)?;
     refresh_tray(&handle, None);
     Ok(saved)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn remove_profile_totp(
+    handle: AppHandle,
+    app: State<'_, TauriApp>,
+    profile_id: String,
+) -> Result<ProfileListItem, String> {
+    let saved = app.inner.remove_profile_totp(&profile_id)?;
+    refresh_tray(&handle, None);
+    Ok(saved)
+}
+
+#[tauri::command(rename_all = "snake_case")]
+fn generate_totp_code(
+    app: State<'_, TauriApp>,
+    profile_id: String,
+) -> Result<TotpCode, String> {
+    app.inner.current_totp_code(&profile_id)
 }
 
 #[tauri::command(rename_all = "snake_case")]
@@ -1076,6 +1099,8 @@ pub fn run() {
             bootstrap,
             list_profiles,
             save_profile,
+            remove_profile_totp,
+            generate_totp_code,
             delete_profile,
             duplicate_profile,
             get_allowlist,
