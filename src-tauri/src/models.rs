@@ -196,6 +196,30 @@ pub struct AuthPrompt {
     pub message: String,
 }
 
+/// Status auto-reconnect yang terlihat di UI dan tray.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ReconnectPhase {
+    Waiting,
+    Trying,
+    Failed,
+}
+
+/// Ringkasan upaya reconnect otomatis sesi VPN.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ReconnectStatus {
+    pub phase: ReconnectPhase,
+    /// Nomor percobaan reconnect yang sedang menunggu/dicoba/terakhir gagal.
+    pub attempt: u32,
+    pub max_attempts: u32,
+    /// Perkiraan jeda sebelum percobaan berikutnya (fase `waiting`).
+    #[serde(default)]
+    pub delay_seconds: Option<u64>,
+    /// Detail kesalahan terakhir bila ada.
+    #[serde(default)]
+    pub message: Option<String>,
+}
+
 /// Status koneksi yang dikirim ke UI lewat event `vpn-status`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Default)]
 pub struct VpnStatus {
@@ -217,6 +241,9 @@ pub struct VpnStatus {
     pub prompt: Option<AuthPrompt>,
     pub last_error: Option<String>,
     pub warnings: Vec<String>,
+    /// Status auto-reconnect (menunggu/mencoba/gagal) bila sedang aktif.
+    #[serde(default)]
+    pub reconnect: Option<ReconnectStatus>,
 }
 
 impl VpnStatus {
@@ -357,9 +384,12 @@ pub struct AppSettings {
     pub close_to_tray: bool,
     /// Preferensi notifikasi desktop (dipakai fitur notifikasi tray).
     pub notifications_enabled: bool,
-    /// Preferensi auto-reconnect (perilaku koneksi dikerjakan pada sesi
-    /// berikutnya).
+    /// Hubungkan ulang otomatis saat koneksi terputus tanpa sengaja.
     pub auto_reconnect: bool,
+    /// Hubungkan otomatis ke profil terakhir saat aplikasi mulai.
+    pub auto_connect: bool,
+    /// ID profil terakhir yang berhasil memulai sesi (dipakai auto-connect).
+    pub last_profile_id: Option<String>,
 }
 
 impl Default for AppSettings {
@@ -372,6 +402,8 @@ impl Default for AppSettings {
             close_to_tray: true,
             notifications_enabled: true,
             auto_reconnect: false,
+            auto_connect: false,
+            last_profile_id: None,
         }
     }
 }

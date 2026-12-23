@@ -7,8 +7,9 @@ use std::collections::VecDeque;
 use std::fs;
 use std::net::Ipv4Addr;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock};
-use std::time::{SystemTime, UNIX_EPOCH};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, Weak};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use crate::allowlist::{
     build_openconnect_args, normalize_profile, parse_allowlist_text, validate_for_connect,
@@ -22,6 +23,7 @@ use crate::models::{
 };
 use crate::network::NetworkConfigurator;
 use crate::paths::{self, AppPaths, ResourcePaths};
+use crate::reconnect::{AutoReconnect, ReconnectOutcome, ReconnectPolicy, TriggerOutcome};
 use crate::settings::{validate_settings, AutostartManager, SettingsStore};
 use crate::store::ProfileStore;
 
@@ -94,6 +96,40 @@ pub struct AppState {
     elevation: bool,
     credential_backend: String,
     openconnect_version: OnceLock<Option<String>>,
+    reconnect: Mutex<AutoReconnect>,
+    /// Menserialkan connect manual/startup, percobaan reconnect, disconnect,
+    /// dan shutdown agar tidak pernah ada dua sesi dimulai bersamaan.
+    connect_gate: Mutex<()>,
+    shutting_down: AtomicBool,
+}
+
+/// Observer yang meneruskan status ke `AppState` (untuk auto-reconnect dan
+/// overlay status reconnect) sebelum diteruskan ke observer asli.
+struct HookObserver {
+    inner: Arc<dyn StatusObserver>,
+    target: OnceLock<Weak<AppState>>,
+}
+
+impl StatusObserver for HookObserver {
+    fn on_status(&self, status: &VpnStatus) {
+        if let Some(state) = self.target.get().and_then(|weak| weak.upgrade()) {
+            let adjusted = state.handle_engine_status(status);
+            self.inner.on_status(&adjusted);
+        } else {
+            self.inner.on_status(status);
+        }
+    }
+
+    fn on_log(&self, entry: &LogEntry) {
+        self.inner.on_log(entry);
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum ConnectOrigin {
+    Manual,
+    Startup,
+    Reconnect,
 }
 
 fn now_ms() -> u64 {
@@ -135,7 +171,7 @@ pub fn cleanup_runtime_files(paths: &AppPaths) {
 }
 
 impl AppState {
-    pub fn new(config: AppStateConfig) -> Self {
+    pub fn new(config: AppStateConfig) -> Arc<Self> {
         let AppStateConfig {
             paths,
             resources_dir,
@@ -158,9 +194,13 @@ impl AppState {
         warnings.extend(settings_warnings);
 
         let resources = resources_dir.map(|dir| ResourcePaths::from_root(absolutize(dir)));
-        let engine = Arc::new(VpnEngine::new(network.clone(), observer.clone()));
+        let hook = Arc::new(HookObserver {
+            inner: observer.clone(),
+            target: OnceLock::new(),
+        });
+        let engine = Arc::new(VpnEngine::new(network.clone(), hook.clone()));
 
-        let state = Self {
+        let state = Arc::new(Self {
             paths,
             resources,
             profiles: Mutex::new(store),
@@ -174,7 +214,11 @@ impl AppState {
             elevation,
             credential_backend,
             openconnect_version: OnceLock::new(),
-        };
+            reconnect: Mutex::new(AutoReconnect::new(ReconnectPolicy::default())),
+            connect_gate: Mutex::new(()),
+            shutting_down: AtomicBool::new(false),
+        });
+        let _ = hook.target.set(Arc::downgrade(&state));
 
         for warning in warnings {
             state.app_log("app", warning.clone());
@@ -215,9 +259,259 @@ impl AppState {
             .unwrap_or_else(|poisoned| poisoned.into_inner())
     }
 
+    fn lock_reconnect(&self) -> MutexGuard<'_, AutoReconnect> {
+        self.reconnect
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_connect_gate(&self) -> MutexGuard<'_, ()> {
+        self.connect_gate
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
     /// Preferensi aplikasi yang sedang aktif.
     pub fn settings(&self) -> AppSettings {
         self.lock_settings().settings().clone()
+    }
+
+    /// Kirim status engine saat ini (dengan overlay reconnect) ke observer.
+    fn emit_current_status(&self) {
+        let status = self.status();
+        self.observer.on_status(&status);
+    }
+
+    /// Dipanggil dari `HookObserver` setiap engine mengirim status.
+    fn handle_engine_status(self: &Arc<Self>, status: &VpnStatus) -> VpnStatus {
+        let enabled = self.lock_settings().settings().auto_reconnect;
+        let shutting_down = self.shutting_down.load(Ordering::SeqCst);
+        let (out, outcome) = {
+            let mut rec = self.lock_reconnect();
+            let outcome = if shutting_down {
+                rec.cancel_for_shutdown();
+                ReconnectOutcome::None
+            } else {
+                match status.phase {
+                    ConnectionPhase::Connected => {
+                        rec.on_connected();
+                        ReconnectOutcome::None
+                    }
+                    ConnectionPhase::Disconnected => {
+                        rec.on_engine_disconnected(status.last_error.as_deref(), enabled)
+                    }
+                    ConnectionPhase::Connecting | ConnectionPhase::Disconnecting => {
+                        ReconnectOutcome::None
+                    }
+                }
+            };
+            let mut out = status.clone();
+            out.reconnect = rec.status().cloned();
+            (out, outcome)
+        };
+        match outcome {
+            ReconnectOutcome::Schedule {
+                generation,
+                attempt,
+                delay,
+            } => {
+                let status = self.lock_reconnect();
+                let max = status.policy().max_attempts;
+                drop(status);
+                self.app_log(
+                    "app",
+                    format!(
+                        "Reconnect otomatis dijadwalkan (percobaan {attempt}/{max}) dalam {} detik.",
+                        delay.as_secs() + if delay.subsec_nanos() > 0 { 1 } else { 0 }
+                    ),
+                );
+                self.spawn_reconnect_timer(generation, delay);
+            }
+            ReconnectOutcome::Failed { attempt } => {
+                self.app_log(
+                    "app",
+                    format!("Reconnect otomatis gagal setelah {attempt} percobaan."),
+                );
+            }
+            ReconnectOutcome::None | ReconnectOutcome::Cleared => {}
+        }
+        out
+    }
+
+    fn spawn_reconnect_timer(self: &Arc<Self>, generation: u64, delay: Duration) {
+        let weak = Arc::downgrade(self);
+        let task = async move {
+            if !delay.is_zero() {
+                tokio::time::sleep(delay).await;
+            }
+            if let Some(state) = weak.upgrade() {
+                state.reconnect_timer_fired(generation);
+            }
+        };
+        match tokio::runtime::Handle::try_current() {
+            Ok(handle) => {
+                handle.spawn(task);
+            }
+            Err(_) => {
+                self.app_log(
+                    "app",
+                    "Peringatan: timer reconnect tidak dapat dijadwalkan tanpa runtime Tokio.",
+                );
+            }
+        }
+    }
+
+    fn reconnect_timer_fired(self: &Arc<Self>, generation: u64) {
+        let _gate = self.lock_connect_gate();
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        let enabled = self.lock_settings().settings().auto_reconnect;
+        if !enabled {
+            let changed = self.lock_reconnect().set_enabled(false);
+            if changed {
+                self.emit_current_status();
+            }
+            return;
+        }
+        let attempt = self.lock_reconnect().on_attempt_started(generation);
+        let Some(attempt) = attempt else {
+            return;
+        };
+        let profile_id = self
+            .lock_reconnect()
+            .target_profile()
+            .map(str::to_string)
+            .unwrap_or_default();
+        if profile_id.is_empty() {
+            self.reconnect_attempt_failed(generation, "Profil target reconnect tidak diketahui".into());
+            return;
+        }
+        if self.engine.phase() != ConnectionPhase::Disconnected {
+            self.reconnect_attempt_failed(
+                generation,
+                "Masih ada sesi VPN yang aktif; reconnect ditunda".into(),
+            );
+            return;
+        }
+        let max = self.lock_reconnect().policy().max_attempts;
+        self.app_log(
+            "app",
+            format!("Mencoba reconnect otomatis (percobaan {attempt}/{max})."),
+        );
+        self.emit_current_status();
+        if let Err(error) =
+            self.start_connect_inner(&profile_id, None, false, ConnectOrigin::Reconnect)
+        {
+            self.reconnect_attempt_failed(generation, error);
+        }
+    }
+
+    fn reconnect_attempt_failed(self: &Arc<Self>, generation: u64, error: String) {
+        let enabled = self.lock_settings().settings().auto_reconnect;
+        let outcome = if enabled {
+            self.lock_reconnect()
+                .on_attempt_preflight_failed(generation, &error)
+        } else {
+            self.lock_reconnect().set_enabled(false);
+            ReconnectOutcome::None
+        };
+        if outcome == ReconnectOutcome::None {
+            return;
+        }
+        self.app_log(
+            "app",
+            format!("Percobaan reconnect gagal: {error}"),
+        );
+        self.emit_current_status();
+        match outcome {
+            ReconnectOutcome::Schedule {
+                generation,
+                attempt,
+                delay,
+            } => {
+                let max = self.lock_reconnect().policy().max_attempts;
+                self.app_log(
+                    "app",
+                    format!(
+                        "Reconnect otomatis dijadwalkan ulang (percobaan {attempt}/{max}) dalam {} detik.",
+                        delay.as_secs() + if delay.subsec_nanos() > 0 { 1 } else { 0 }
+                    ),
+                );
+                self.spawn_reconnect_timer(generation, delay);
+            }
+            ReconnectOutcome::Failed { attempt } => {
+                self.app_log(
+                    "app",
+                    format!("Reconnect otomatis gagal setelah {attempt} percobaan: {error}"),
+                );
+            }
+            ReconnectOutcome::None | ReconnectOutcome::Cleared => {}
+        }
+    }
+
+    /// Simpan ID profil terakhir yang berhasil memulai sesi (best-effort).
+    fn remember_last_profile(&self, profile_id: &str) {
+        let error = {
+            let mut store = self.lock_settings();
+            if store.settings().last_profile_id.as_deref() == Some(profile_id) {
+                None
+            } else {
+                let mut next = store.settings().clone();
+                next.last_profile_id = Some(profile_id.to_string());
+                match validate_settings(next).and_then(|next| store.set(next)) {
+                    Ok(_) => None,
+                    Err(e) => Some(e),
+                }
+            }
+        };
+        if let Some(error) = error {
+            self.app_log(
+                "app",
+                format!("Peringatan: gagal menyimpan profil terakhir: {error}"),
+            );
+        }
+    }
+
+    fn clear_last_profile_if(&self, profile_id: &str) {
+        let error = {
+            let mut store = self.lock_settings();
+            if store.settings().last_profile_id.as_deref() != Some(profile_id) {
+                None
+            } else {
+                let mut next = store.settings().clone();
+                next.last_profile_id = None;
+                match validate_settings(next).and_then(|next| store.set(next)) {
+                    Ok(_) => None,
+                    Err(e) => Some(e),
+                }
+            }
+        };
+        if let Some(error) = error {
+            self.app_log(
+                "app",
+                format!("Peringatan: gagal menghapus profil terakhir: {error}"),
+            );
+        }
+    }
+
+    /// Terapkan perubahan preferensi yang memengaruhi auto-reconnect.
+    fn handle_settings_saved(&self, previous: &AppSettings, saved: &AppSettings) {
+        let _ = previous;
+        if !saved.auto_reconnect {
+            let changed = self.lock_reconnect().set_enabled(false);
+            if changed {
+                self.emit_current_status();
+            }
+        }
+    }
+
+    /// Terapkan preferensi yang dikirim dari halaman Settings. `last_profile_id`
+    /// dimiliki backend (diperbarui saat connect dan dihapus saat profil dihapus)
+    /// sehingga salinan lama dari UI tidak boleh menimpa atau menghapusnya.
+    pub fn apply_ui_settings(&self, mut settings: AppSettings) -> Result<AppSettings, String> {
+        settings.last_profile_id = self.settings().last_profile_id;
+        self.set_settings(settings)
     }
 
     /// Validasi, terapkan perubahan autostart Windows bila perlu, lalu simpan
@@ -238,6 +532,7 @@ impl AppState {
             Ok(saved) => {
                 drop(store);
                 self.app_log("app", "Pengaturan aplikasi disimpan.");
+                self.handle_settings_saved(&previous, &saved);
                 Ok(saved)
             }
             Err(error) => {
@@ -371,6 +666,7 @@ impl AppState {
                 format!("Peringatan: gagal menghapus password tersimpan profil: {e}"),
             );
         }
+        self.clear_last_profile_if(id);
         Ok(())
     }
 
@@ -520,12 +816,72 @@ impl AppState {
         })
     }
 
-    /// Validasi profil, siapkan berkas runtime, lalu mulai sesi engine.
+    /// Hubungkan manual ke sebuah profil. Membatalkan timer reconnect yang
+    /// menunggu dan mengaktifkan kembali auto-reconnect untuk sesi baru ini.
     pub fn connect(
         &self,
         profile_id: &str,
         password: Option<String>,
         remember_password: bool,
+    ) -> Result<(), String> {
+        let _gate = self.lock_connect_gate();
+        if self.engine.phase() != ConnectionPhase::Disconnected {
+            return Err("Masih ada sesi VPN yang aktif; putuskan terlebih dahulu".into());
+        }
+        let had_status = self.lock_reconnect().reset_for_connect();
+        let result = self.start_connect_inner(profile_id, password, remember_password, ConnectOrigin::Manual);
+        if result.is_err() && had_status {
+            self.emit_current_status();
+        }
+        result
+    }
+
+    /// Connect otomatis ke profil terakhir saat aplikasi mulai. Hanya berjalan
+    /// bila pengaturan `auto_connect` aktif, profil terakhir ada, dan profil
+    /// serta allowlist global valid. Kegagalan dilaporkan sebagai peringatan
+    /// tanpa memicu loop reconnect.
+    pub fn auto_connect_on_startup(&self) -> Result<(), String> {
+        let _gate = self.lock_connect_gate();
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return Ok(());
+        }
+        let settings = self.settings();
+        if !settings.auto_connect {
+            return Ok(());
+        }
+        let Some(profile_id) = settings
+            .last_profile_id
+            .clone()
+            .filter(|id| !id.trim().is_empty())
+        else {
+            self.app_log("app", "Auto-connect dilewati: belum ada profil terakhir yang tersimpan.");
+            return Ok(());
+        };
+        if self.engine.phase() != ConnectionPhase::Disconnected {
+            return Ok(());
+        }
+        let _ = self.lock_reconnect().reset_for_connect();
+        self.app_log(
+            "app",
+            format!("Auto-connect: mencoba menghubungkan ke profil terakhir '{profile_id}'."),
+        );
+        match self.start_connect_inner(&profile_id, None, false, ConnectOrigin::Startup) {
+            Ok(()) => Ok(()),
+            Err(error) => {
+                let message = format!("Auto-connect dilewati: {error}");
+                self.app_log("app", format!("Peringatan: {message}"));
+                self.engine.add_warning(message.clone());
+                Err(message)
+            }
+        }
+    }
+
+    fn start_connect_inner(
+        &self,
+        profile_id: &str,
+        password: Option<String>,
+        remember_password: bool,
+        origin: ConnectOrigin,
     ) -> Result<(), String> {
         let (profile, allowlist) = {
             let store = self.lock_profiles();
@@ -641,11 +997,97 @@ impl AppState {
             gateway_ip,
             info_path: self.paths.info_path.clone(),
         };
-        self.engine.begin(spec, password)
+        let reconnecting = origin == ConnectOrigin::Reconnect;
+        self.lock_reconnect().begin_session(&profile.id, reconnecting);
+        match self.engine.begin(spec, password) {
+            Ok(()) => {
+                self.remember_last_profile(&profile.id);
+                Ok(())
+            }
+            Err(error) => {
+                self.lock_reconnect().rollback_session(reconnecting);
+                Err(error)
+            }
+        }
     }
 
+    /// Putuskan sesi karena aksi pengguna. Menghentikan auto-reconnect sampai
+    /// pengguna menghubungkan lagi dan membatalkan timer yang menunggu.
     pub fn disconnect(&self) -> Result<(), String> {
-        self.engine.request_disconnect()
+        let _gate = self.lock_connect_gate();
+        let was_disconnected = self.engine.phase() == ConnectionPhase::Disconnected;
+        let had_status = self.lock_reconnect().on_manual_disconnect();
+        let result = self.engine.request_disconnect();
+        if result.is_ok() && was_disconnected && had_status {
+            self.emit_current_status();
+        }
+        result
+    }
+
+    /// Dipanggil sebelum aplikasi keluar agar timer reconnect tidak sempat
+    /// memulai sesi baru.
+    pub fn begin_shutdown(&self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
+        let _gate = self.lock_connect_gate();
+        self.lock_reconnect().cancel_for_shutdown();
+    }
+
+    pub fn is_shutting_down(&self) -> bool {
+        self.shutting_down.load(Ordering::SeqCst)
+    }
+
+    /// Sistem dilanjutkan dari sleep/resume: bila auto-reconnect aktif dan sesi
+    /// sedang berjalan/menunggu, putuskan sesi lama lalu reconnect segera.
+    pub fn handle_system_resume(self: &Arc<Self>) {
+        self.trigger_reconnect("Sistem dilanjutkan dari sleep/resume");
+    }
+
+    /// Perubahan jaringan terdeteksi: bila auto-reconnect aktif dan sesi sedang
+    /// berjalan/menunggu, putuskan sesi lama lalu reconnect segera.
+    pub fn handle_network_change(self: &Arc<Self>) {
+        self.trigger_reconnect("Perubahan jaringan terdeteksi");
+    }
+
+    fn trigger_reconnect(self: &Arc<Self>, reason: &str) {
+        if self.shutting_down.load(Ordering::SeqCst) {
+            return;
+        }
+        let enabled = self.lock_settings().settings().auto_reconnect;
+        if !enabled {
+            return;
+        }
+        let engine_active = self.engine.phase() != ConnectionPhase::Disconnected;
+        let outcome = self.lock_reconnect().trigger_now(enabled, engine_active);
+        match outcome {
+            TriggerOutcome::Ignore => {}
+            TriggerOutcome::DisconnectThenReconnect => {
+                self.app_log("app", format!("{reason}; memicu reconnect otomatis."));
+                if let Err(error) = self.engine.request_disconnect() {
+                    self.app_log(
+                        "app",
+                        format!("Peringatan: gagal memutus sesi untuk reconnect: {error}"),
+                    );
+                }
+            }
+            TriggerOutcome::ScheduleImmediate { generation, .. } => {
+                self.app_log("app", format!("{reason}; mencoba reconnect segera."));
+                self.emit_current_status();
+                self.spawn_reconnect_timer(generation, Duration::ZERO);
+            }
+        }
+    }
+
+    /// IP gateway literal profil aktif (atau profil terakhir) untuk memantau
+    /// perubahan jaringan lokal saat sesi/reconnect berlangsung.
+    pub fn active_or_last_gateway_ip(&self) -> Option<String> {
+        let active_id = self.engine.status().active_profile_id;
+        let profile_id = match active_id {
+            Some(id) => id,
+            None => self.lock_settings().settings().last_profile_id.clone()?,
+        };
+        let store = self.lock_profiles();
+        let profile = store.get(&profile_id)?;
+        gateway_ipv4(&profile.gateway)
     }
 
     pub fn submit_otp(&self, code: &str) -> Result<(), String> {
@@ -653,7 +1095,9 @@ impl AppState {
     }
 
     pub fn status(&self) -> VpnStatus {
-        self.engine.status()
+        let mut status = self.engine.status();
+        status.reconnect = self.lock_reconnect().status().cloned();
+        status
     }
 
     pub fn get_logs(&self) -> Vec<LogEntry> {
@@ -733,7 +1177,7 @@ impl AppState {
 mod tests {
     use super::*;
     use crate::credentials::MemoryCredentialStore;
-    use crate::models::{PromptKind, VpnProtocol};
+    use crate::models::{PromptKind, ReconnectPhase, VpnProtocol};
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
     use std::time::Duration;
     use tempfile::tempdir;
@@ -827,7 +1271,7 @@ mod tests {
 
     struct Harness {
         _dir: tempfile::TempDir,
-        state: AppState,
+        state: Arc<AppState>,
         credentials: Arc<MemoryCredentialStore>,
         network: Arc<TestNetwork>,
         autostart: Arc<MockAutostart>,
@@ -911,6 +1355,39 @@ mod tests {
                 }
                 tokio::time::sleep(Duration::from_millis(25)).await;
             }
+        }
+
+        fn use_reconnect_policy(&self, policy: ReconnectPolicy) {
+            self.state.lock_reconnect().set_policy(policy);
+        }
+
+        async fn wait_status<F>(&self, description: &str, mut predicate: F) -> VpnStatus
+        where
+            F: FnMut(&VpnStatus) -> bool,
+        {
+            let deadline = tokio::time::Instant::now() + std::time::Duration::from_secs(10);
+            loop {
+                let status = self.state.status();
+                if predicate(&status) {
+                    return status;
+                }
+                if tokio::time::Instant::now() >= deadline {
+                    panic!(
+                        "timeout menunggu {description}; status: {status:?}\nlog:\n{}",
+                        self.observer.logs_text()
+                    );
+                }
+                tokio::time::sleep(Duration::from_millis(10)).await;
+            }
+        }
+
+        fn connect_count(&self, profile_name: &str) -> usize {
+            let needle = format!("Menghubungkan ke {profile_name}");
+            self.logs
+                .snapshot()
+                .iter()
+                .filter(|entry| entry.line.contains(&needle))
+                .count()
         }
     }
 
@@ -1627,6 +2104,511 @@ set-routes = 1
         assert_eq!(boot.settings, AppSettings::default());
         assert!(boot.status.warnings.iter().any(|w| w.contains("rusak")));
         assert!(state.paths().settings_path.with_extension("json.bak").exists());
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_connect_uses_last_profile_and_reports_skip_reasons() {
+        let h = Harness::new(true, true);
+        let with_pw = h
+            .state
+            .save_profile(
+                h.draft("Kantor", "103.229.164.113:10443"),
+                Some("pw".into()),
+                true,
+            )
+            .unwrap();
+        let no_pw = h
+            .state
+            .save_profile(
+                h.draft("Tanpa PW", "103.229.164.114:10443"),
+                None,
+                true,
+            )
+            .unwrap();
+
+        // Default nonaktif: auto-connect tidak menyentuh apa pun.
+        h.state.auto_connect_on_startup().unwrap();
+        assert_eq!(h.state.status().phase, ConnectionPhase::Disconnected);
+        assert_eq!(h.connect_count("Kantor"), 0);
+
+        let mut settings = AppSettings::default();
+        settings.auto_connect = true;
+        h.state.set_settings(settings.clone()).unwrap();
+
+        // Belum ada profil terakhir.
+        h.state.auto_connect_on_startup().unwrap();
+        assert!(h.observer.logs_text().contains("belum ada profil terakhir"));
+        assert_eq!(h.connect_count("Kantor"), 0);
+
+        // Profil terakhir sudah tidak ada.
+        let mut missing = settings.clone();
+        missing.last_profile_id = Some("tidak-ada".into());
+        h.state.set_settings(missing).unwrap();
+        let err = h.state.auto_connect_on_startup().unwrap_err();
+        assert!(err.contains("tidak ditemukan"), "{err}");
+        assert!(h
+            .state
+            .status()
+            .warnings
+            .iter()
+            .any(|w| w.contains("Auto-connect")));
+        assert_eq!(h.state.status().phase, ConnectionPhase::Disconnected);
+
+        // Allowlist global kosong.
+        let mut valid = settings.clone();
+        valid.last_profile_id = Some(with_pw.profile.id.clone());
+        h.state.set_settings(valid.clone()).unwrap();
+        let err = h.state.auto_connect_on_startup().unwrap_err();
+        assert!(err.contains("Allowlist global masih kosong"), "{err}");
+        assert_eq!(h.state.status().phase, ConnectionPhase::Disconnected);
+
+        // Password belum tersimpan.
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let mut no_password = valid.clone();
+        no_password.last_profile_id = Some(no_pw.profile.id.clone());
+        h.state.set_settings(no_password).unwrap();
+        let err = h.state.auto_connect_on_startup().unwrap_err();
+        assert!(err.contains("Password belum tersimpan"), "{err}");
+        assert_eq!(h.state.status().phase, ConnectionPhase::Disconnected);
+
+        // Profil + allowlist + password valid: sesi dimulai.
+        h.state.set_settings(valid.clone()).unwrap();
+        h.state.auto_connect_on_startup().unwrap();
+        assert_eq!(h.state.status().phase, ConnectionPhase::Connecting);
+        assert_eq!(
+            h.state.settings().last_profile_id.as_deref(),
+            Some(with_pw.profile.id.as_str())
+        );
+        assert!(h.observer.logs_text().contains("Auto-connect: mencoba"));
+        let disconnected = h
+            .wait_status("auto-connect selesai", |s| {
+                s.phase == ConnectionPhase::Disconnected
+            })
+            .await;
+        assert!(disconnected.last_error.is_some());
+        assert_eq!(h.connect_count("Kantor"), 1);
+
+        // Preferensi tetap tersimpan untuk restart berikutnya.
+        let (reloaded, warnings) = SettingsStore::load(h.state.paths().settings_path.clone());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reloaded.settings(), &valid);
+
+        // Menonaktifkan auto_connect membuat startup berikutnya melewati profil.
+        h.state.set_settings(AppSettings::default()).unwrap();
+        h.state.auto_connect_on_startup().unwrap();
+        assert_eq!(h.state.status().phase, ConnectionPhase::Disconnected);
+        assert_eq!(h.connect_count("Kantor"), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn auto_reconnect_retries_with_backoff_and_exhausts_attempts() {
+        let h = Harness::new(true, true);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let item = h
+            .state
+            .save_profile(
+                h.draft("Kantor", "103.229.164.113:10443"),
+                Some("pw".into()),
+                true,
+            )
+            .unwrap();
+        let mut settings = AppSettings::default();
+        settings.auto_reconnect = true;
+        h.state.set_settings(settings).unwrap();
+        h.use_reconnect_policy(ReconnectPolicy::new(
+            3,
+            Duration::from_millis(25),
+            Duration::from_millis(60),
+        ));
+
+        h.state.connect(&item.profile.id, None, false).unwrap();
+        let failed = h
+            .wait_status("reconnect gagal", |s| {
+                s.reconnect
+                    .as_ref()
+                    .map(|r| r.phase == ReconnectPhase::Failed)
+                    .unwrap_or(false)
+            })
+            .await;
+        let rec = failed.reconnect.unwrap();
+        assert_eq!(rec.attempt, 3);
+        assert_eq!(rec.max_attempts, 3);
+        assert_eq!(rec.delay_seconds, None);
+        assert!(
+            rec.message
+                .as_deref()
+                .unwrap_or_default()
+                .contains("Gagal menjalankan"),
+            "{rec:?}"
+        );
+        assert_eq!(failed.phase, ConnectionPhase::Disconnected);
+        // Sesi awal + 3 percobaan reconnect = 4; tidak ada loop setelah habis.
+        assert_eq!(h.connect_count("Kantor"), 4);
+
+        let statuses = h.observer.statuses.lock().unwrap().clone();
+        let phases: Vec<(ReconnectPhase, u32)> = statuses
+            .iter()
+            .filter_map(|s| s.reconnect.as_ref())
+            .map(|r| (r.phase, r.attempt))
+            .collect();
+        for expected in [
+            (ReconnectPhase::Waiting, 1),
+            (ReconnectPhase::Trying, 1),
+            (ReconnectPhase::Waiting, 2),
+            (ReconnectPhase::Trying, 2),
+            (ReconnectPhase::Waiting, 3),
+            (ReconnectPhase::Trying, 3),
+            (ReconnectPhase::Failed, 3),
+        ] {
+            assert!(
+                phases.contains(&expected),
+                "status {expected:?} tidak muncul: {phases:?}"
+            );
+        }
+
+        let logs = h.observer.logs_text();
+        assert!(logs.contains("Reconnect otomatis dijadwalkan"), "{logs}");
+        assert!(logs.contains("Mencoba reconnect otomatis"), "{logs}");
+        assert!(
+            logs.contains("Reconnect otomatis gagal setelah 3 percobaan"),
+            "{logs}"
+        );
+
+        // Setelah batas habis, tidak ada percobaan tambahan.
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(h.connect_count("Kantor"), 4);
+        assert_eq!(
+            h.state.status().reconnect.unwrap().phase,
+            ReconnectPhase::Failed
+        );
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn manual_disconnect_stops_auto_reconnect_until_next_connect() {
+        let h = Harness::new(true, true);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let item = h
+            .state
+            .save_profile(
+                h.draft("Kantor", "103.229.164.113:10443"),
+                Some("pw".into()),
+                true,
+            )
+            .unwrap();
+        let mut settings = AppSettings::default();
+        settings.auto_reconnect = true;
+        h.state.set_settings(settings).unwrap();
+        h.use_reconnect_policy(ReconnectPolicy::new(
+            5,
+            Duration::from_millis(150),
+            Duration::from_millis(300),
+        ));
+
+        h.state.connect(&item.profile.id, None, false).unwrap();
+        h.wait_status("menunggu reconnect", |s| {
+            s.reconnect
+                .as_ref()
+                .map(|r| r.phase == ReconnectPhase::Waiting)
+                .unwrap_or(false)
+        })
+        .await;
+        assert_eq!(h.connect_count("Kantor"), 1);
+
+        // Disconnect manual saat menunggu membatalkan timer dan status.
+        h.state.disconnect().unwrap();
+        let status = h.state.status();
+        assert_eq!(status.phase, ConnectionPhase::Disconnected);
+        assert_eq!(status.reconnect, None);
+
+        // Resume/network change setelah disconnect manual tidak menghidupkan loop.
+        h.state.handle_system_resume();
+        h.state.handle_network_change();
+        tokio::time::sleep(Duration::from_millis(350)).await;
+        assert_eq!(h.connect_count("Kantor"), 1);
+        assert_eq!(h.state.status().reconnect, None);
+
+        // Connect manual berikutnya mengaktifkan auto-reconnect lagi.
+        h.state.connect(&item.profile.id, None, false).unwrap();
+        h.wait_status("reconnect aktif kembali", |s| {
+            s.reconnect
+                .as_ref()
+                .map(|r| r.phase == ReconnectPhase::Waiting)
+                .unwrap_or(false)
+        })
+        .await;
+        assert_eq!(h.connect_count("Kantor"), 2);
+        h.state.disconnect().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn manual_connect_cancels_pending_reconnect_timer_and_prevents_duplicates() {
+        let h = Harness::new(true, true);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let first = h
+            .state
+            .save_profile(
+                h.draft("Kantor A", "103.229.164.113:10443"),
+                Some("pw".into()),
+                true,
+            )
+            .unwrap();
+        let second = h
+            .state
+            .save_profile(
+                h.draft("Kantor B", "103.229.164.114:10443"),
+                Some("pw".into()),
+                true,
+            )
+            .unwrap();
+        let mut settings = AppSettings::default();
+        settings.auto_reconnect = true;
+        h.state.set_settings(settings).unwrap();
+        h.use_reconnect_policy(ReconnectPolicy::new(
+            4,
+            Duration::from_millis(300),
+            Duration::from_millis(600),
+        ));
+
+        h.state.connect(&first.profile.id, None, false).unwrap();
+        h.wait_status("menunggu reconnect A", |s| {
+            s.reconnect
+                .as_ref()
+                .map(|r| r.phase == ReconnectPhase::Waiting)
+                .unwrap_or(false)
+        })
+        .await;
+        assert_eq!(h.connect_count("Kantor A"), 1);
+
+        // Connect manual B membatalkan timer A dan memulai sesi baru.
+        h.state.connect(&second.profile.id, None, false).unwrap();
+        let err = h
+            .state
+            .connect(&first.profile.id, None, false)
+            .unwrap_err();
+        assert!(err.contains("Masih ada sesi VPN yang aktif"), "{err}");
+
+        // B gagal lalu reconnect otomatis B berjalan; timer lama A tidak pernah jalan.
+        h.wait_status("reconnect B dijadwalkan", |s| {
+            s.reconnect
+                .as_ref()
+                .map(|r| r.phase == ReconnectPhase::Waiting && r.attempt == 1)
+                .unwrap_or(false)
+        })
+        .await;
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(5);
+        loop {
+            if h.connect_count("Kantor B") >= 2 {
+                break;
+            }
+            if tokio::time::Instant::now() >= deadline {
+                panic!(
+                    "timeout menunggu percobaan reconnect B; log:\n{}",
+                    h.observer.logs_text()
+                );
+            }
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert_eq!(h.connect_count("Kantor A"), 1);
+        h.state.disconnect().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn sleep_resume_and_network_change_trigger_immediate_reconnect() {
+        let h = Harness::new(true, true);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let item = h
+            .state
+            .save_profile(
+                h.draft("Kantor", "103.229.164.113:10443"),
+                Some("pw".into()),
+                true,
+            )
+            .unwrap();
+        let mut settings = AppSettings::default();
+        settings.auto_reconnect = true;
+        h.state.set_settings(settings).unwrap();
+        // Jeda panjang agar jelas bahwa resume/perubahan jaringan memicu segera.
+        h.use_reconnect_policy(ReconnectPolicy::new(
+            3,
+            Duration::from_secs(5),
+            Duration::from_secs(10),
+        ));
+
+        h.state.connect(&item.profile.id, None, false).unwrap();
+        let waiting = h
+            .wait_status("menunggu reconnect awal", |s| {
+                s.reconnect
+                    .as_ref()
+                    .map(|r| r.phase == ReconnectPhase::Waiting && r.attempt == 1)
+                    .unwrap_or(false)
+            })
+            .await;
+        assert_eq!(waiting.reconnect.unwrap().delay_seconds, Some(5));
+
+        let before_resume = h.logs.snapshot().len();
+        h.state.handle_system_resume();
+        let after_resume = h
+            .wait_status("reconnect segera setelah resume", |s| {
+                s.reconnect
+                    .as_ref()
+                    .map(|r| r.phase == ReconnectPhase::Waiting && r.attempt == 2)
+                    .unwrap_or(false)
+            })
+            .await;
+        assert_eq!(after_resume.reconnect.unwrap().delay_seconds, Some(10));
+        let resume_logs = h.logs.snapshot();
+        assert!(
+            resume_logs[before_resume..]
+                .iter()
+                .any(|entry| entry.line.contains("Mencoba reconnect otomatis (percobaan 1/3)")),
+            "{}",
+            h.observer.logs_text()
+        );
+        assert!(h
+            .observer
+            .logs_text()
+            .contains("Sistem dilanjutkan dari sleep/resume"));
+
+        let before_network = h.logs.snapshot().len();
+        h.state.handle_network_change();
+        let after_network = h
+            .wait_status("reconnect segera setelah perubahan jaringan", |s| {
+                s.reconnect
+                    .as_ref()
+                    .map(|r| r.phase == ReconnectPhase::Waiting && r.attempt == 2)
+                    .unwrap_or(false)
+            })
+            .await;
+        assert_eq!(after_network.reconnect.unwrap().delay_seconds, Some(10));
+        let network_logs = h.logs.snapshot();
+        assert!(
+            network_logs[before_network..]
+                .iter()
+                .any(|entry| entry.line.contains("Mencoba reconnect otomatis (percobaan 1/3)")),
+            "{}",
+            h.observer.logs_text()
+        );
+        assert!(h
+            .observer
+            .logs_text()
+            .contains("Perubahan jaringan terdeteksi"));
+
+        h.state.disconnect().unwrap();
+    }
+
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+    async fn disabling_auto_reconnect_and_shutdown_cancel_pending_timer() {
+        let h = Harness::new(true, true);
+        h.state.set_allowlist("10.0.0.0/8\n").unwrap();
+        let item = h
+            .state
+            .save_profile(
+                h.draft("Kantor", "103.229.164.113:10443"),
+                Some("pw".into()),
+                true,
+            )
+            .unwrap();
+        let mut enabled = AppSettings::default();
+        enabled.auto_reconnect = true;
+        h.state.set_settings(enabled.clone()).unwrap();
+        h.use_reconnect_policy(ReconnectPolicy::new(
+            5,
+            Duration::from_millis(120),
+            Duration::from_millis(240),
+        ));
+
+        h.state.connect(&item.profile.id, None, false).unwrap();
+        h.wait_status("menunggu reconnect", |s| {
+            s.reconnect
+                .as_ref()
+                .map(|r| r.phase == ReconnectPhase::Waiting)
+                .unwrap_or(false)
+        })
+        .await;
+        assert_eq!(h.connect_count("Kantor"), 1);
+
+        // Mematikan preferensi auto_reconnect di Settings membatalkan timer.
+        let mut disabled = enabled.clone();
+        disabled.auto_reconnect = false;
+        h.state.set_settings(disabled).unwrap();
+        assert_eq!(h.state.status().reconnect, None);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(h.connect_count("Kantor"), 1);
+        assert_eq!(h.state.status().reconnect, None);
+
+        // Aktifkan lagi lalu mulai sesi baru; shutdown membatalkan timer.
+        h.state.set_settings(enabled).unwrap();
+        h.state.connect(&item.profile.id, None, false).unwrap();
+        h.wait_status("menunggu reconnect kedua", |s| {
+            s.reconnect
+                .as_ref()
+                .map(|r| r.phase == ReconnectPhase::Waiting)
+                .unwrap_or(false)
+        })
+        .await;
+        assert_eq!(h.connect_count("Kantor"), 2);
+        h.state.begin_shutdown();
+        assert!(h.state.is_shutting_down());
+        assert_eq!(h.state.status().reconnect, None);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(h.connect_count("Kantor"), 2);
+        assert_eq!(h.state.status().reconnect, None);
+    }
+
+    #[test]
+    fn ui_settings_preserve_backend_last_profile_id() {
+        let h = Harness::new(true, false);
+        let item = h
+            .state
+            .save_profile(h.draft("Kantor", "103.229.164.113:10443"), Some("pw".into()), true)
+            .unwrap();
+        let mut stored = AppSettings::default();
+        stored.auto_connect = true;
+        stored.auto_reconnect = true;
+        stored.last_profile_id = Some(item.profile.id.clone());
+        h.state.set_settings(stored).unwrap();
+
+        // Form Settings mengirim salinan lama (None) atau ID lain: back-end
+        // tetap mempertahankan profil terakhir yang sebenarnya.
+        let mut from_ui = AppSettings::default();
+        from_ui.auto_connect = true;
+        from_ui.auto_reconnect = true;
+        let saved = h.state.apply_ui_settings(from_ui).unwrap();
+        assert_eq!(saved.last_profile_id.as_deref(), Some(item.profile.id.as_str()));
+        assert_eq!(
+            h.state.settings().last_profile_id.as_deref(),
+            Some(item.profile.id.as_str())
+        );
+
+        let mut stale = AppSettings::default();
+        stale.last_profile_id = Some("id-lama".into());
+        let saved = h.state.apply_ui_settings(stale).unwrap();
+        assert_eq!(saved.last_profile_id.as_deref(), Some(item.profile.id.as_str()));
+
+        // Setelah profil dihapus, ID lama dari UI tetap tidak boleh kembali.
+        h.state.delete_profile(&item.profile.id).unwrap();
+        let mut stale_after_delete = AppSettings::default();
+        stale_after_delete.last_profile_id = Some(item.profile.id.clone());
+        let saved = h.state.apply_ui_settings(stale_after_delete).unwrap();
+        assert_eq!(saved.last_profile_id, None);
+    }
+
+    #[test]
+    fn deleting_last_profile_clears_saved_last_profile_id() {
+        let h = Harness::new(true, false);
+        let item = h
+            .state
+            .save_profile(h.draft("Kantor", "103.229.164.113:10443"), Some("pw".into()), true)
+            .unwrap();
+        let mut settings = AppSettings::default();
+        settings.auto_connect = true;
+        settings.last_profile_id = Some(item.profile.id.clone());
+        h.state.set_settings(settings).unwrap();
+        h.state.delete_profile(&item.profile.id).unwrap();
+        assert_eq!(h.state.settings().last_profile_id, None);
+        assert!(h.state.settings().auto_connect);
+        let (reloaded, _) = SettingsStore::load(h.state.paths().settings_path.clone());
+        assert_eq!(reloaded.settings().last_profile_id, None);
     }
 
     #[test]

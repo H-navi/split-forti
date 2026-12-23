@@ -113,6 +113,8 @@
       close_to_tray: true,
       notifications_enabled: true,
       auto_reconnect: false,
+      auto_connect: false,
+      last_profile_id: null,
     },
     settingsSaving: false,
     settingsDirty: false,
@@ -135,6 +137,7 @@
     promptBusy: false,
     lastShownError: null,
     lastWarningsKey: null,
+    lastReconnectKey: null,
     elevationPromptShown: false,
     confirmOptions: null,
     lang: currentLang(),
@@ -284,6 +287,74 @@
     return PHASE_KEYS[phase] ? t(PHASE_KEYS[phase]) : phase || t('phase.disconnected');
   }
 
+  function normalizeReconnect(value) {
+    if (!value || typeof value !== 'object') return null;
+    if (!['waiting', 'trying', 'failed'].includes(value.phase)) return null;
+    return value;
+  }
+
+  function reconnectParams(rec) {
+    const attempt = Math.max(1, Number(rec.attempt) || 1);
+    const max = Math.max(attempt, Number(rec.max_attempts) || attempt);
+    const seconds = Math.max(0, Number(rec.delay_seconds) || 0);
+    return { attempt, max, seconds };
+  }
+
+  function reconnectKey(rec) {
+    if (!rec) return null;
+    const p = reconnectParams(rec);
+    const rawDelay = rec.delay_seconds == null ? '' : p.seconds;
+    return [rec.phase, p.attempt, p.max, rawDelay].join('|');
+  }
+
+  function reconnectSidebarLabel(rec) {
+    if (!rec) return '';
+    const p = reconnectParams(rec);
+    if (rec.phase === 'waiting') {
+      return p.seconds > 0
+        ? t('reconnect.sidebarWaiting', { seconds: p.seconds })
+        : t('reconnect.sidebarWaitingNow');
+    }
+    if (rec.phase === 'failed') return t('reconnect.sidebarFailed');
+    return t('reconnect.sidebarTrying');
+  }
+
+  function renderReconnectStatus(status, rec) {
+    const box = $('status-reconnect');
+    if (!box) return;
+    if (!rec) {
+      box.classList.add('hidden');
+      box.removeAttribute('data-phase');
+      box.replaceChildren();
+      return;
+    }
+    const p = reconnectParams(rec);
+    let title = t('reconnect.waitingTitle');
+    let detail =
+      p.seconds > 0
+        ? t('reconnect.waitingDetail', { attempt: p.attempt, max: p.max, seconds: p.seconds })
+        : t('reconnect.waitingNowDetail', { attempt: p.attempt, max: p.max });
+    if (rec.phase === 'trying') {
+      title = t('reconnect.tryingTitle');
+      detail = t('reconnect.tryingDetail', { attempt: p.attempt, max: p.max });
+    } else if (rec.phase === 'failed') {
+      title = t('reconnect.failedTitle');
+      detail = t('reconnect.failedDetail', { attempt: p.attempt, max: p.max });
+    }
+    const children = [el('div', { class: 'alert-title', text: title }), el('div', { text: detail })];
+    if (rec.message && (!status || rec.message !== status.last_error)) {
+      children.push(
+        el('div', {
+          class: 'reconnect-message',
+          text: t('reconnect.lastError', { message: rec.message }),
+        }),
+      );
+    }
+    box.dataset.phase = rec.phase;
+    box.classList.remove('hidden');
+    box.replaceChildren(...children);
+  }
+
   function protocolLabel(protocol) {
     return PROTOCOL_LABEL[protocol] || protocol || '—';
   }
@@ -335,6 +406,8 @@
     const src = value && typeof value === 'object' ? value : {};
     const rawLang = typeof src.language === 'string' ? src.language.trim().toLowerCase() : '';
     const language = rawLang === 'en' || rawLang === 'id' ? rawLang : null;
+    const rawLastProfile =
+      typeof src.last_profile_id === 'string' ? src.last_profile_id.trim() : '';
     const bool = (key, fallback) => (typeof src[key] === 'boolean' ? src[key] : fallback);
     return {
       language,
@@ -344,6 +417,8 @@
       close_to_tray: bool('close_to_tray', true),
       notifications_enabled: bool('notifications_enabled', true),
       auto_reconnect: bool('auto_reconnect', false),
+      auto_connect: bool('auto_connect', false),
+      last_profile_id: rawLastProfile || null,
     };
   }
 
@@ -731,6 +806,7 @@
     ['close_to_tray', 'settings-close-to-tray'],
     ['auto_check_updates', 'settings-auto-check-updates'],
     ['notifications_enabled', 'settings-notifications'],
+    ['auto_connect', 'settings-auto-connect'],
     ['auto_reconnect', 'settings-auto-reconnect'],
   ];
 
@@ -1237,7 +1313,13 @@
 
   function updateDocumentTitle() {
     const s = state.status;
-    if (s && s.phase === 'connected' && s.active_profile_name) {
+    const reconnecting = s ? normalizeReconnect(s.reconnect) : null;
+    if (reconnecting) {
+      document.title =
+        reconnecting.phase === 'failed'
+          ? t('title.reconnectFailed')
+          : t('title.reconnecting');
+    } else if (s && s.phase === 'connected' && s.active_profile_name) {
       document.title = t('title.connected', { name: s.active_profile_name });
     } else if (s && s.phase === 'connecting' && s.active_profile_name) {
       document.title = t('title.connecting', { name: s.active_profile_name });
@@ -1300,25 +1382,52 @@
         prompt: null,
         last_error: null,
         warnings: [],
+        reconnect: null,
       };
     const phase = s.phase || 'disconnected';
     const label = phaseLabel(phase);
     const profileName = s.active_profile_name || 'VPN';
+    const reconnect = normalizeReconnect(s.reconnect);
 
     // Sidebar
-    $('sidebar-phase-dot').dataset.phase = phase;
-    $('sidebar-phase-text').textContent = label;
+    $('sidebar-phase-dot').dataset.phase = reconnect
+      ? reconnect.phase === 'failed'
+        ? 'disconnected'
+        : 'connecting'
+      : phase;
+    $('sidebar-phase-text').textContent = reconnect ? reconnectSidebarLabel(reconnect) : label;
 
     // Kartu status
     const card = $('status-card');
     card.dataset.phase = phase;
+    if (reconnect) card.dataset.reconnect = reconnect.phase;
+    else delete card.dataset.reconnect;
     const badge = $('phase-badge');
     badge.dataset.phase = phase;
     badge.textContent = label;
 
     let title = t('status.disconnected.title');
     let subtitle = t('status.disconnected.subtitle');
-    if (phase === 'connecting') {
+    if (reconnect && phase === 'disconnected') {
+      const rp = reconnectParams(reconnect);
+      if (reconnect.phase === 'waiting') {
+        title = t('reconnect.waitingTitle');
+        subtitle =
+          rp.seconds > 0
+            ? t('reconnect.waitingDetail', {
+                attempt: rp.attempt,
+                max: rp.max,
+                seconds: rp.seconds,
+              })
+            : t('reconnect.waitingNowDetail', { attempt: rp.attempt, max: rp.max });
+      } else if (reconnect.phase === 'failed') {
+        title = t('reconnect.failedTitle');
+        subtitle = t('reconnect.failedDetail', { attempt: rp.attempt, max: rp.max });
+      } else {
+        title = t('reconnect.tryingTitle');
+        subtitle = t('reconnect.tryingDetail', { attempt: rp.attempt, max: rp.max });
+      }
+    } else if (phase === 'connecting') {
       const hint = s.step_detail || stepHint(s.step) || t('status.preparingConnection');
       title = t('status.connectingTitle', { name: profileName });
       subtitle = s.prompt ? t('status.promptWaiting') : hint;
@@ -1334,6 +1443,7 @@
     $('status-title').textContent = title;
     $('status-subtitle').textContent = subtitle;
     renderConnectionSteps(s, phase);
+    renderReconnectStatus(s, reconnect);
 
     // Tombol aksi
     const actions = [];
@@ -1362,6 +1472,16 @@
               const item = selectedProfileItem();
               if (item) openConnectModal(item);
             },
+          }),
+        );
+      }
+      if (reconnect) {
+        actions.push(
+          el('button', {
+            class: 'btn danger',
+            type: 'button',
+            text: t('reconnect.cancel'),
+            onclick: doDisconnect,
           }),
         );
       }
@@ -1542,6 +1662,29 @@
       }
     }
     state.lastWarningsKey = key;
+
+    // Notifikasi dalam aplikasi untuk reconnect mengikuti preferensi notifikasi.
+    const reconnect = normalizeReconnect(status.reconnect);
+    const recKey = reconnectKey(reconnect);
+    if (
+      recKey &&
+      recKey !== state.lastReconnectKey &&
+      normalizeSettings(state.settings).notifications_enabled
+    ) {
+      const rp = reconnectParams(reconnect);
+      if (reconnect.phase === 'waiting') {
+        const params = { attempt: rp.attempt, max: rp.max, seconds: rp.seconds };
+        toast(
+          'warning',
+          rp.seconds > 0
+            ? t('reconnect.toastWaiting', params)
+            : t('reconnect.toastWaitingNow', params),
+        );
+      } else if (reconnect.phase === 'failed') {
+        toast('error', t('reconnect.toastFailed', { attempt: rp.attempt, max: rp.max }));
+      }
+    }
+    state.lastReconnectKey = recKey;
   }
 
   function renderSessionViews() {
@@ -2806,8 +2949,17 @@
       state.status = boot.status || null;
       state.allowlist = normalizeAllowlist(boot.allowlist);
       state.settings = normalizeSettings(boot.settings);
+      if (
+        state.settings.last_profile_id &&
+        state.profiles.some((item) => item.profile.id === state.settings.last_profile_id)
+      ) {
+        state.selectedProfileId = state.settings.last_profile_id;
+      }
       state.lastShownError = boot.status && boot.status.last_error ? boot.status.last_error : null;
       state.lastWarningsKey = JSON.stringify((boot.status && boot.status.warnings) || []);
+      state.lastReconnectKey = reconnectKey(
+        normalizeReconnect(boot.status && boot.status.reconnect),
+      );
       state.ready = true;
 
       // Preferensi bahasa backend menjadi acuan bila tersimpan; bila belum ada,

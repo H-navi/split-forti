@@ -125,6 +125,7 @@
             </ol>
           </div>
 
+          <div id="status-reconnect" class="alert reconnect hidden" role="status" aria-live="polite"></div>
           <div id="status-error" class="alert error hidden" role="alert"></div>
           <div id="status-warnings" class="alert warning hidden"></div>
           <div id="status-prompt" class="alert prompt hidden"></div>
@@ -389,14 +390,21 @@
                 <input type="checkbox" id="settings-notifications" />
                 <span class="settings-check-text">
                   <strong data-i18n="settings.notifications">Show desktop notifications</strong>
-                  <span class="hint" data-i18n="settings.notificationsHint">Used by connection, authentication, and update notifications.</span>
+                  <span class="hint" data-i18n="settings.notificationsHint">Used by connection, authentication, reconnect, and update notifications.</span>
+                </span>
+              </label>
+              <label class="check settings-check">
+                <input type="checkbox" id="settings-auto-connect" />
+                <span class="settings-check-text">
+                  <strong data-i18n="settings.autoConnect">Connect automatically to the last profile on startup</strong>
+                  <span class="hint" data-i18n="settings.autoConnectHint">Uses the last profile that successfully started a session. Skipped when the profile, allowlist, or saved password is invalid.</span>
                 </span>
               </label>
               <label class="check settings-check">
                 <input type="checkbox" id="settings-auto-reconnect" />
                 <span class="settings-check-text">
                   <strong data-i18n="settings.autoReconnect">Reconnect automatically when the VPN drops</strong>
-                  <span class="hint" data-i18n="settings.autoReconnectHint">The preference is saved now; reconnect behavior is applied in a later update.</span>
+                  <span class="hint" data-i18n="settings.autoReconnectHint">Retries with increasing delay (up to 5 attempts) after an unexpected drop. Stops when you click Disconnect VPN.</span>
                 </span>
               </label>
             </div>

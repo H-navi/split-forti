@@ -491,6 +491,17 @@ code {
   opacity: 0.95;
 }
 
+.status-card[data-reconnect="waiting"]::before,
+.status-card[data-reconnect="trying"]::before {
+  background: linear-gradient(90deg, #fbbf24, #fb923c);
+  opacity: 0.95;
+}
+
+.status-card[data-reconnect="failed"]::before {
+  background: linear-gradient(90deg, #f87171, #fb923c);
+  opacity: 0.95;
+}
+
 .status-top {
   display: flex;
   align-items: flex-start;
@@ -923,6 +934,30 @@ textarea:focus-visible {
   background: var(--accent-soft);
   border-color: rgba(56, 189, 248, 0.32);
   color: #bae6fd;
+}
+
+.alert.reconnect {
+  background: var(--accent-soft);
+  border-color: rgba(56, 189, 248, 0.32);
+  color: #bae6fd;
+}
+
+.alert.reconnect[data-phase="waiting"] {
+  background: var(--warning-soft);
+  border-color: rgba(251, 191, 36, 0.32);
+  color: #fde68a;
+}
+
+.alert.reconnect[data-phase="failed"] {
+  background: var(--danger-soft);
+  border-color: rgba(248, 113, 113, 0.35);
+  color: #fecaca;
+}
+
+.reconnect-message {
+  font-size: 12px;
+  opacity: 0.85;
+  overflow-wrap: anywhere;
 }
 
 .alert-title {

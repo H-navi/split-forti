@@ -110,6 +110,25 @@
       'status.stepCounter': 'Step {current}/{total} - {label}',
       'status.errorTitle': 'Error',
       'status.warningsTitle': 'Warnings ({count})',
+      'reconnect.waitingTitle': 'Waiting to reconnect',
+      'reconnect.waitingDetail':
+        'Attempt {attempt} of {max} in {seconds}s. Click Disconnect VPN to stop.',
+      'reconnect.waitingNowDetail': 'Attempt {attempt} of {max} starting now.',
+      'reconnect.tryingTitle': 'Reconnecting to VPN...',
+      'reconnect.tryingDetail': 'Attempt {attempt} of {max}.',
+      'reconnect.failedTitle': 'Auto-reconnect failed',
+      'reconnect.failedDetail':
+        'Stopped after {attempt} of {max} attempts. Connect manually to try again.',
+      'reconnect.sidebarWaiting': 'Reconnect in {seconds}s',
+      'reconnect.sidebarWaitingNow': 'Reconnecting now',
+      'reconnect.sidebarTrying': 'Reconnecting...',
+      'reconnect.sidebarFailed': 'Reconnect failed',
+      'reconnect.cancel': 'Cancel Reconnect',
+      'reconnect.lastError': 'Last error: {message}',
+      'reconnect.toastWaiting':
+        'VPN dropped. Reconnecting in {seconds}s (attempt {attempt}/{max}).',
+      'reconnect.toastWaitingNow': 'VPN dropped. Reconnecting now (attempt {attempt}/{max}).',
+      'reconnect.toastFailed': 'Auto-reconnect failed after {attempt} of {max} attempts.',
       'prompt.kindVerify': 'Verification',
       'prompt.answerAction': 'Answer',
 
@@ -199,6 +218,8 @@
 
       'title.connected': '{name} (Connected) - SplitForti',
       'title.connecting': 'Connecting to {name}... - SplitForti',
+      'title.reconnecting': 'Reconnecting... - SplitForti',
+      'title.reconnectFailed': 'Reconnect failed - SplitForti',
 
       'format.openfortivpn-config': 'OpenFortiVPN - configuration file',
       'format.openfortivpn-cli': 'OpenFortiVPN - CLI command',
@@ -436,10 +457,13 @@
         'Manual update checks remain available from the sidebar.',
       'settings.notifications': 'Show desktop notifications',
       'settings.notificationsHint':
-        'Used by connection, authentication, and update notifications.',
+        'Used by connection, authentication, reconnect, and update notifications.',
+      'settings.autoConnect': 'Connect automatically to the last profile on startup',
+      'settings.autoConnectHint':
+        'Uses the last profile that successfully started a session. Skipped when the profile, allowlist, or saved password is invalid.',
       'settings.autoReconnect': 'Reconnect automatically when the VPN drops',
       'settings.autoReconnectHint':
-        'The preference is saved now; reconnect behavior is applied in a later update.',
+        'Retries with increasing delay (up to 5 attempts) after an unexpected drop. Stops when you click Disconnect VPN.',
       'settings.save': 'Save Settings',
       'settings.saving': 'Saving...',
       'settings.saved': 'Settings saved.',
@@ -549,6 +573,26 @@
       'status.stepCounter': 'Langkah {current}/{total} - {label}',
       'status.errorTitle': 'Kesalahan',
       'status.warningsTitle': 'Peringatan ({count})',
+      'reconnect.waitingTitle': 'Menunggu reconnect',
+      'reconnect.waitingDetail':
+        'Percobaan {attempt} dari {max} dalam {seconds} detik. Klik Putuskan VPN untuk menghentikan.',
+      'reconnect.waitingNowDetail': 'Percobaan {attempt} dari {max} dimulai sekarang.',
+      'reconnect.tryingTitle': 'Mencoba reconnect ke VPN...',
+      'reconnect.tryingDetail': 'Percobaan {attempt} dari {max}.',
+      'reconnect.failedTitle': 'Reconnect otomatis gagal',
+      'reconnect.failedDetail':
+        'Berhenti setelah {attempt} dari {max} percobaan. Hubungkan secara manual untuk mencoba lagi.',
+      'reconnect.sidebarWaiting': 'Reconnect dalam {seconds} dtk',
+      'reconnect.sidebarWaitingNow': 'Reconnect sekarang',
+      'reconnect.sidebarTrying': 'Mencoba reconnect...',
+      'reconnect.sidebarFailed': 'Reconnect gagal',
+      'reconnect.cancel': 'Batalkan Reconnect',
+      'reconnect.lastError': 'Kesalahan terakhir: {message}',
+      'reconnect.toastWaiting':
+        'VPN terputus. Mencoba reconnect dalam {seconds} detik (percobaan {attempt}/{max}).',
+      'reconnect.toastWaitingNow':
+        'VPN terputus. Mencoba reconnect sekarang (percobaan {attempt}/{max}).',
+      'reconnect.toastFailed': 'Reconnect otomatis gagal setelah {attempt} dari {max} percobaan.',
       'prompt.kindVerify': 'Verifikasi',
       'prompt.answerAction': 'Jawab',
 
@@ -639,6 +683,8 @@
 
       'title.connected': '{name} (Terhubung) - SplitForti',
       'title.connecting': 'Menghubungkan ke {name}... - SplitForti',
+      'title.reconnecting': 'Mencoba reconnect... - SplitForti',
+      'title.reconnectFailed': 'Reconnect gagal - SplitForti',
 
       'format.openfortivpn-config': 'OpenFortiVPN - berkas konfigurasi',
       'format.openfortivpn-cli': 'OpenFortiVPN - perintah CLI',
@@ -878,10 +924,13 @@
         'Pemeriksaan pembaruan manual tetap tersedia di sidebar.',
       'settings.notifications': 'Tampilkan notifikasi desktop',
       'settings.notificationsHint':
-        'Dipakai oleh notifikasi koneksi, autentikasi, dan pembaruan.',
+        'Dipakai oleh notifikasi koneksi, autentikasi, reconnect, dan pembaruan.',
+      'settings.autoConnect': 'Hubungkan otomatis ke profil terakhir saat aplikasi mulai',
+      'settings.autoConnectHint':
+        'Memakai profil terakhir yang berhasil memulai sesi. Dilewati bila profil, allowlist, atau password tersimpan tidak valid.',
       'settings.autoReconnect': 'Hubungkan ulang otomatis saat VPN terputus',
       'settings.autoReconnectHint':
-        'Preferensi disimpan sekarang; perilaku reconnect diterapkan pada pembaruan berikutnya.',
+        'Mencoba ulang dengan jeda bertambah (maksimal 5 percobaan) setelah koneksi putus mendadak. Berhenti saat Anda menekan Putuskan VPN.',
       'settings.save': 'Simpan Pengaturan',
       'settings.saving': 'Menyimpan...',
       'settings.saved': 'Pengaturan disimpan.',

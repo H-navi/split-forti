@@ -68,6 +68,12 @@ pub fn normalize_language(value: Option<&str>) -> Result<Option<String>, String>
 /// Validasi dan normalisasi preferensi sebelum disimpan.
 pub fn validate_settings(mut settings: AppSettings) -> Result<AppSettings, String> {
     settings.language = normalize_language(settings.language.as_deref())?;
+    settings.last_profile_id = settings
+        .last_profile_id
+        .as_deref()
+        .map(str::trim)
+        .filter(|id| !id.is_empty())
+        .map(str::to_string);
     Ok(settings)
 }
 
@@ -357,6 +363,8 @@ mod tests {
             close_to_tray: false,
             notifications_enabled: false,
             auto_reconnect: true,
+            auto_connect: true,
+            last_profile_id: Some("profil-1".into()),
         };
         let saved = store.set(next.clone()).unwrap();
         assert_eq!(saved, next);
@@ -388,6 +396,20 @@ mod tests {
         assert!(!settings.start_with_windows);
         assert!(!settings.start_minimized);
         assert!(!settings.auto_reconnect);
+        assert!(!settings.auto_connect);
+        assert_eq!(settings.last_profile_id, None);
+    }
+
+    #[test]
+    fn last_profile_id_is_trimmed_and_empty_becomes_none() {
+        let mut settings = AppSettings::default();
+        settings.last_profile_id = Some("  abc  ".into());
+        assert_eq!(
+            validate_settings(settings.clone()).unwrap().last_profile_id.as_deref(),
+            Some("abc")
+        );
+        settings.last_profile_id = Some("   ".into());
+        assert_eq!(validate_settings(settings).unwrap().last_profile_id, None);
     }
 
     #[test]

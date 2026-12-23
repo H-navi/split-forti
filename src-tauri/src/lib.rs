@@ -14,15 +14,17 @@ pub mod log_parser;
 pub mod models;
 pub mod network;
 pub mod paths;
+pub mod reconnect;
 pub mod runtime_info;
 pub mod settings;
 pub mod store;
 pub mod update;
 
+use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
@@ -33,8 +35,9 @@ use crate::app::{AppState, AppStateConfig, LogBuffer, MAX_LOG_ENTRIES};
 use crate::credentials::{CredentialStore, KeyringCredentialStore};
 use crate::engine::StatusObserver;
 use crate::models::{
-    AllowlistPreview, AppInfo, AppSettings, Bootstrap, ImportAllResult, ImportCommitResult,
-    ImportPreview, LogEntry, ProfileListItem, UpdateInfo, VpnProfile, VpnStatus,
+    AllowlistPreview, AppInfo, AppSettings, Bootstrap, ConnectionPhase, ImportAllResult,
+    ImportCommitResult, ImportPreview, LogEntry, ProfileListItem, ReconnectPhase, UpdateInfo,
+    VpnProfile, VpnStatus,
 };
 use crate::network::{is_elevated, NetworkConfigurator, WindowsNrpt};
 use crate::paths::{ensure_embedded_resources, resolve_resources_dir, AppPaths};
@@ -55,11 +58,51 @@ struct TauriObserver {
 impl StatusObserver for TauriObserver {
     fn on_status(&self, status: &VpnStatus) {
         let _ = self.app.emit("vpn-status", status);
+        if let Some(tray) = self.app.tray_by_id(TRAY_ID) {
+            let _ = tray.set_tooltip(Some(tray_status_text(status)));
+        }
     }
 
     fn on_log(&self, entry: &LogEntry) {
         self.logs.push(entry.clone());
         let _ = self.app.emit("vpn-log", entry);
+    }
+}
+
+/// Ringkasan status koneksi/reconnect untuk tooltip tray.
+fn tray_status_text(status: &VpnStatus) -> String {
+    if let Some(reconnect) = &status.reconnect {
+        match reconnect.phase {
+            ReconnectPhase::Waiting => {
+                return format!(
+                    "SplitForti - Menunggu reconnect (percobaan {}/{}, {} dtk)",
+                    reconnect.attempt,
+                    reconnect.max_attempts,
+                    reconnect.delay_seconds.unwrap_or(0)
+                );
+            }
+            ReconnectPhase::Trying => {
+                return format!(
+                    "SplitForti - Mencoba reconnect (percobaan {}/{})",
+                    reconnect.attempt, reconnect.max_attempts
+                );
+            }
+            ReconnectPhase::Failed => {
+                return format!(
+                    "SplitForti - Reconnect gagal setelah {} percobaan",
+                    reconnect.attempt
+                );
+            }
+        }
+    }
+    match status.phase {
+        ConnectionPhase::Connected => match status.active_profile_name.as_deref() {
+            Some(name) if !name.is_empty() => format!("SplitForti - Terhubung: {name}"),
+            _ => "SplitForti - Terhubung".into(),
+        },
+        ConnectionPhase::Connecting => "SplitForti - Menghubungkan...".into(),
+        ConnectionPhase::Disconnecting => "SplitForti - Memutuskan...".into(),
+        ConnectionPhase::Disconnected => "SplitForti - Terputus".into(),
     }
 }
 
@@ -151,7 +194,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     };
     let elevation = is_elevated();
 
-    let state = Arc::new(AppState::new(AppStateConfig {
+    let state = AppState::new(AppStateConfig {
         paths: AppPaths::discover(),
         resources_dir,
         credentials,
@@ -161,7 +204,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         elevation,
         credential_backend: "Windows Credential Manager".into(),
         autostart: Arc::new(WindowsAutostart::new()),
-    }));
+    });
     if let Some(error) = extraction_error {
         state.app_log("app", error);
     }
@@ -187,6 +230,8 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     // Bersihkan berkas runtime dan aturan NRPT sisa sesi sebelumnya di latar
     // belakang; perintah `connect` menunggu gerbang ini selesai.
     let cleanup_state = state.clone();
+    let auto_connect_state = state.clone();
+    let auto_connect_gate = cleanup_gate.clone();
     let signal = CleanupSignal(cleanup_gate);
     std::thread::spawn(move || {
         let _signal = signal;
@@ -194,7 +239,77 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         cleanup_state.startup_cleanup_nrpt();
     });
 
+    // Auto-connect ke profil terakhir setelah pembersihan startup selesai.
+    tauri::async_runtime::spawn(async move {
+        auto_connect_gate.wait().await;
+        if auto_connect_state.is_shutting_down() {
+            return;
+        }
+        let _ = auto_connect_state.auto_connect_on_startup();
+    });
+
+    spawn_network_monitor(state.clone());
+
     Ok(())
+}
+
+fn local_route_fingerprint(target: &str) -> Option<String> {
+    let ip: Ipv4Addr = target.parse().ok()?;
+    let socket = UdpSocket::bind("0.0.0.0:0").ok()?;
+    socket.connect(SocketAddrV4::new(ip, 443)).ok()?;
+    let local = socket.local_addr().ok()?;
+    let local_ip = match local.ip() {
+        std::net::IpAddr::V4(v4) => v4,
+        std::net::IpAddr::V6(_) => return None,
+    };
+    if local_ip.is_unspecified() {
+        None
+    } else {
+        Some(local_ip.to_string())
+    }
+}
+
+/// Pantau sleep/resume (lompatan jam dinding) dan perubahan jaringan lokal
+/// saat sesi/reconnect aktif. Hanya memicu aksi bila auto-reconnect aktif.
+fn spawn_network_monitor(state: Arc<AppState>) {
+    tauri::async_runtime::spawn(async move {
+        let mut last_wall = SystemTime::now();
+        let mut fingerprint: Option<Option<String>> = None;
+        loop {
+            tokio::time::sleep(Duration::from_secs(1)).await;
+            if state.is_shutting_down() {
+                return;
+            }
+            let now = SystemTime::now();
+            let sleep_gap = now
+                .duration_since(last_wall)
+                .map(|elapsed| elapsed > Duration::from_secs(10))
+                .unwrap_or(false);
+            last_wall = now;
+            if sleep_gap && state.settings().auto_reconnect {
+                state.handle_system_resume();
+            }
+            let status = state.status();
+            let interesting =
+                status.phase != ConnectionPhase::Disconnected || status.reconnect.is_some();
+            if !interesting {
+                fingerprint = None;
+                continue;
+            }
+            let target = state
+                .active_or_last_gateway_ip()
+                .unwrap_or_else(|| "1.1.1.1".into());
+            let current = local_route_fingerprint(&target);
+            if let Some(previous) = &fingerprint {
+                if let Some(current_ip) = &current {
+                    if previous.as_deref() != Some(current_ip.as_str()) {
+                        state.handle_network_change();
+                    }
+                }
+            }
+            fingerprint = Some(current);
+        }
+    });
 }
 
 fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
@@ -271,6 +386,7 @@ fn request_quit(app: &AppHandle) {
         return;
     }
     let state = managed.inner.clone();
+    state.begin_shutdown();
     let handle = app.clone();
     tauri::async_runtime::spawn(async move {
         let _ = state.engine().disconnect_and_wait(Duration::from_secs(6)).await;
@@ -423,7 +539,7 @@ fn get_settings(app: State<'_, TauriApp>) -> AppSettings {
 
 #[tauri::command]
 fn set_settings(app: State<'_, TauriApp>, settings: AppSettings) -> Result<AppSettings, String> {
-    app.inner.set_settings(settings)
+    app.inner.apply_ui_settings(settings)
 }
 
 /// Jalankan ulang aplikasi sebagai Administrator (memicu UAC). Proses saat ini
@@ -535,7 +651,8 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::CleanupGate;
+    use super::{tray_status_text, CleanupGate};
+    use crate::models::{ConnectionPhase, ReconnectPhase, ReconnectStatus, VpnStatus};
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -574,5 +691,52 @@ mod tests {
                 .await
                 .expect("wait berikutnya harus langsung lolos");
         }
+    }
+
+    #[test]
+    fn tray_tooltip_shows_reconnect_status_in_all_phases() {
+        let mut status = VpnStatus {
+            phase: ConnectionPhase::Disconnected,
+            ..VpnStatus::default()
+        };
+
+        status.reconnect = Some(ReconnectStatus {
+            phase: ReconnectPhase::Waiting,
+            attempt: 1,
+            max_attempts: 5,
+            delay_seconds: Some(3),
+            message: Some("putus".into()),
+        });
+        let text = tray_status_text(&status);
+        assert!(text.contains("Menunggu reconnect"), "{text}");
+        assert!(text.contains("1/5"), "{text}");
+        assert!(text.contains("3 dtk"), "{text}");
+
+        status.reconnect = Some(ReconnectStatus {
+            phase: ReconnectPhase::Trying,
+            attempt: 2,
+            max_attempts: 5,
+            delay_seconds: None,
+            message: None,
+        });
+        let text = tray_status_text(&status);
+        assert!(text.contains("Mencoba reconnect"), "{text}");
+        assert!(text.contains("2/5"), "{text}");
+
+        status.reconnect = Some(ReconnectStatus {
+            phase: ReconnectPhase::Failed,
+            attempt: 5,
+            max_attempts: 5,
+            delay_seconds: None,
+            message: Some("gagal".into()),
+        });
+        let text = tray_status_text(&status);
+        assert!(text.contains("Reconnect gagal"), "{text}");
+        assert!(text.contains("5 percobaan"), "{text}");
+
+        status.reconnect = None;
+        status.phase = ConnectionPhase::Connected;
+        status.active_profile_name = Some("Kantor".into());
+        assert_eq!(tray_status_text(&status), "SplitForti - Terhubung: Kantor");
     }
 }
