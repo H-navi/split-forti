@@ -593,6 +593,14 @@ impl AppState {
             .collect()
     }
 
+    /// Nama profil terakhir yang tersimpan untuk aksi cepat tray, bila profil
+    /// tersebut masih ada.
+    pub fn last_profile_name(&self) -> Option<String> {
+        let profile_id = self.lock_settings().settings().last_profile_id.clone()?;
+        let store = self.lock_profiles();
+        store.get(&profile_id).map(|profile| profile.name.clone())
+    }
+
     /// Simpan profil (baru atau perbarui) beserta opsinya. Allowlist berlaku
     /// global untuk semua profil sehingga tidak lagi disimpan di profil.
     pub fn save_profile(

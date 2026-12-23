@@ -152,6 +152,7 @@
   };
 
   let pendingStatus = null;
+  let pendingNotificationAction = null;
   const pendingLogs = [];
   let confirmAction = null;
   let allowlistTimer = null;
@@ -2855,6 +2856,38 @@
     appendLog(entry);
   }
 
+  function handleNotificationAction(payload) {
+    const action = payload && typeof payload.action === 'string' ? payload.action : 'dashboard';
+    if (action === 'prompt') {
+      switchTab('dashboard');
+      const prompt = state.status ? state.status.prompt : null;
+      if (prompt) {
+        applyPromptTexts(prompt);
+        openModal('modal-prompt', $('prompt-input'));
+      }
+      return;
+    }
+    if (action === 'update') {
+      openModal('modal-update', $('update-recheck'));
+      const u = state.update;
+      if (!u.info || !u.info.has_update) {
+        if (!updateBusy()) checkForUpdate({ silent: false });
+      } else {
+        renderUpdateUI();
+      }
+      return;
+    }
+    switchTab('dashboard');
+  }
+
+  function onNotificationActionEvent(payload) {
+    if (!state.ready) {
+      pendingNotificationAction = payload;
+      return;
+    }
+    handleNotificationAction(payload);
+  }
+
   function renderDynamicViews() {
     renderAppInfo();
     renderUpdateUI();
@@ -2937,6 +2970,9 @@
       await tauri.event.listen('vpn-status', (event) => onStatusEvent(event.payload));
       await tauri.event.listen('vpn-log', (event) => onLogEvent(event.payload));
       await tauri.event.listen('update-progress', (event) => onUpdateProgressEvent(event.payload));
+      await tauri.event.listen('notification-action', (event) =>
+        onNotificationActionEvent(event.payload),
+      );
     } catch (err) {
       toast('error', t('toast.listenFailed', { err: errMessage(err) }));
     }
@@ -2998,10 +3034,16 @@
         pendingStatus = null;
         applyStatus(queued);
       }
+      if (pendingNotificationAction) {
+        const queuedAction = pendingNotificationAction;
+        pendingNotificationAction = null;
+        handleNotificationAction(queuedAction);
+      }
     } catch (err) {
       state.ready = true;
       pendingLogs.length = 0;
       pendingStatus = null;
+      pendingNotificationAction = null;
       renderAll();
       toast('error', t('toast.loadInitialFailed', { err: errMessage(err) }));
     }

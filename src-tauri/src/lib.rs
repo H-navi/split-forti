@@ -13,6 +13,7 @@ pub mod importers;
 pub mod log_parser;
 pub mod models;
 pub mod network;
+pub mod notifications;
 pub mod paths;
 pub mod reconnect;
 pub mod runtime_info;
@@ -23,12 +24,13 @@ pub mod update;
 use std::net::{Ipv4Addr, SocketAddrV4, UdpSocket};
 use std::path::PathBuf;
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, MutexGuard};
 use std::time::{Duration, SystemTime};
 
 use tauri::menu::{Menu, MenuItem, PredefinedMenuItem};
 use tauri::tray::{MouseButton, MouseButtonState, TrayIconBuilder, TrayIconEvent};
 use tauri::{AppHandle, Emitter, Manager, State, WindowEvent};
+use tauri_plugin_notification::NotificationExt;
 
 use crate::allowlist::parse_allowlist_text;
 use crate::app::{AppState, AppStateConfig, LogBuffer, MAX_LOG_ENTRIES};
@@ -40,12 +42,17 @@ use crate::models::{
     VpnProfile, VpnStatus,
 };
 use crate::network::{is_elevated, NetworkConfigurator, WindowsNrpt};
+use crate::notifications::{
+    AppNotification, NotificationAction, NotificationTracker, UiLanguage,
+    NOTIFICATION_EXTRA_ACTION,
+};
 use crate::paths::{ensure_embedded_resources, resolve_resources_dir, AppPaths};
 use crate::settings::{has_minimized_flag, should_start_minimized, WindowsAutostart};
 
 const TRAY_ID: &str = "splitforti-tray";
+const TRAY_MENU_STATUS: &str = "tray-status";
+const TRAY_MENU_ACTION: &str = "tray-action";
 const TRAY_MENU_SHOW: &str = "tray-show";
-const TRAY_MENU_DISCONNECT: &str = "tray-disconnect";
 const TRAY_MENU_QUIT: &str = "tray-quit";
 
 /// Observer yang meneruskan status dan log engine ke UI lewat event Tauri
@@ -58,9 +65,8 @@ struct TauriObserver {
 impl StatusObserver for TauriObserver {
     fn on_status(&self, status: &VpnStatus) {
         let _ = self.app.emit("vpn-status", status);
-        if let Some(tray) = self.app.tray_by_id(TRAY_ID) {
-            let _ = tray.set_tooltip(Some(tray_status_text(status)));
-        }
+        refresh_tray(&self.app, Some(status));
+        notify_for_status(&self.app, status);
     }
 
     fn on_log(&self, entry: &LogEntry) {
@@ -69,40 +75,165 @@ impl StatusObserver for TauriObserver {
     }
 }
 
-/// Ringkasan status koneksi/reconnect untuk tooltip tray.
-fn tray_status_text(status: &VpnStatus) -> String {
+fn lock_mutex<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(|poisoned| poisoned.into_inner())
+}
+
+/// Baris status koneksi/reconnect untuk menu tray dan tooltip.
+fn tray_status_line(status: &VpnStatus, lang: UiLanguage) -> String {
     if let Some(reconnect) = &status.reconnect {
-        match reconnect.phase {
-            ReconnectPhase::Waiting => {
-                return format!(
-                    "SplitForti - Menunggu reconnect (percobaan {}/{}, {} dtk)",
-                    reconnect.attempt,
-                    reconnect.max_attempts,
-                    reconnect.delay_seconds.unwrap_or(0)
-                );
-            }
-            ReconnectPhase::Trying => {
-                return format!(
-                    "SplitForti - Mencoba reconnect (percobaan {}/{})",
-                    reconnect.attempt, reconnect.max_attempts
-                );
-            }
-            ReconnectPhase::Failed => {
-                return format!(
-                    "SplitForti - Reconnect gagal setelah {} percobaan",
-                    reconnect.attempt
-                );
-            }
-        }
+        return match (reconnect.phase, lang) {
+            (ReconnectPhase::Waiting, UiLanguage::En) => format!(
+                "Reconnect in {}s (attempt {}/{})",
+                reconnect.delay_seconds.unwrap_or(0),
+                reconnect.attempt,
+                reconnect.max_attempts
+            ),
+            (ReconnectPhase::Waiting, UiLanguage::Id) => format!(
+                "Menunggu reconnect (percobaan {}/{}, {} dtk)",
+                reconnect.attempt,
+                reconnect.max_attempts,
+                reconnect.delay_seconds.unwrap_or(0)
+            ),
+            (ReconnectPhase::Trying, UiLanguage::En) => format!(
+                "Reconnecting (attempt {}/{})",
+                reconnect.attempt, reconnect.max_attempts
+            ),
+            (ReconnectPhase::Trying, UiLanguage::Id) => format!(
+                "Mencoba reconnect (percobaan {}/{})",
+                reconnect.attempt, reconnect.max_attempts
+            ),
+            (ReconnectPhase::Failed, UiLanguage::En) => format!(
+                "Reconnect failed after {} attempts",
+                reconnect.attempt
+            ),
+            (ReconnectPhase::Failed, UiLanguage::Id) => format!(
+                "Reconnect gagal setelah {} percobaan",
+                reconnect.attempt
+            ),
+        };
     }
-    match status.phase {
-        ConnectionPhase::Connected => match status.active_profile_name.as_deref() {
-            Some(name) if !name.is_empty() => format!("SplitForti - Terhubung: {name}"),
-            _ => "SplitForti - Terhubung".into(),
+    match (status.phase, lang) {
+        (ConnectionPhase::Connected, UiLanguage::En) => match status.active_profile_name.as_deref()
+        {
+            Some(name) if !name.is_empty() => format!("Connected: {name}"),
+            _ => "Connected".into(),
         },
-        ConnectionPhase::Connecting => "SplitForti - Menghubungkan...".into(),
-        ConnectionPhase::Disconnecting => "SplitForti - Memutuskan...".into(),
-        ConnectionPhase::Disconnected => "SplitForti - Terputus".into(),
+        (ConnectionPhase::Connected, UiLanguage::Id) => match status.active_profile_name.as_deref()
+        {
+            Some(name) if !name.is_empty() => format!("Terhubung: {name}"),
+            _ => "Terhubung".into(),
+        },
+        (ConnectionPhase::Connecting, UiLanguage::En) => "Connecting...".into(),
+        (ConnectionPhase::Connecting, UiLanguage::Id) => "Menghubungkan...".into(),
+        (ConnectionPhase::Disconnecting, UiLanguage::En) => "Disconnecting...".into(),
+        (ConnectionPhase::Disconnecting, UiLanguage::Id) => "Memutuskan...".into(),
+        (ConnectionPhase::Disconnected, UiLanguage::En) => "Disconnected".into(),
+        (ConnectionPhase::Disconnected, UiLanguage::Id) => "Terputus".into(),
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum TrayAction {
+    None,
+    ConnectLast,
+    Disconnect,
+    CancelReconnect,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+struct TrayMenuModel {
+    status_line: String,
+    tooltip: String,
+    action: TrayAction,
+    action_text: String,
+    action_enabled: bool,
+    show_text: String,
+    quit_text: String,
+}
+
+fn tray_signature(model: &TrayMenuModel) -> String {
+    format!(
+        "{}|{}|{}|{}|{}|{}",
+        model.status_line,
+        model.action_text,
+        model.action_enabled,
+        model.show_text,
+        model.quit_text,
+        model.tooltip
+    )
+}
+
+/// Model menu tray dinamis: baris status, aksi Connect/Disconnect/Cancel sesuai
+/// fase, serta item buka jendela dan keluar. Aksi dikunci saat status sibuk.
+fn tray_menu_model(
+    status: &VpnStatus,
+    settings: &AppSettings,
+    last_profile_name: Option<&str>,
+) -> TrayMenuModel {
+    let lang = UiLanguage::from_settings(settings);
+    let reconnect_phase = status.reconnect.as_ref().map(|reconnect| reconnect.phase);
+    let busy = matches!(
+        status.phase,
+        ConnectionPhase::Connecting | ConnectionPhase::Disconnecting
+    ) || matches!(reconnect_phase, Some(ReconnectPhase::Trying));
+    let profile_name = last_profile_name
+        .map(str::trim)
+        .filter(|name| !name.is_empty());
+
+    let (action, action_text, action_enabled) =
+        if matches!(reconnect_phase, Some(ReconnectPhase::Waiting)) {
+            let text = match lang {
+                UiLanguage::En => "Cancel Reconnect",
+                UiLanguage::Id => "Batalkan Reconnect",
+            };
+            (TrayAction::CancelReconnect, text.to_string(), true)
+        } else if busy {
+            let text = match lang {
+                UiLanguage::En => "Disconnect VPN",
+                UiLanguage::Id => "Putuskan VPN",
+            };
+            (TrayAction::None, text.to_string(), false)
+        } else if status.phase == ConnectionPhase::Connected {
+            let text = match lang {
+                UiLanguage::En => "Disconnect VPN",
+                UiLanguage::Id => "Putuskan VPN",
+            };
+            (TrayAction::Disconnect, text.to_string(), true)
+        } else {
+            let enabled = profile_name.is_some();
+            let text = match (lang, profile_name) {
+                (UiLanguage::En, Some(name)) => format!("Connect {name}"),
+                (UiLanguage::En, None) => "Connect last profile".into(),
+                (UiLanguage::Id, Some(name)) => format!("Hubungkan {name}"),
+                (UiLanguage::Id, None) => "Hubungkan profil terakhir".into(),
+            };
+            (
+                if enabled {
+                    TrayAction::ConnectLast
+                } else {
+                    TrayAction::None
+                },
+                text,
+                enabled,
+            )
+        };
+
+    let status_line = tray_status_line(status, lang);
+    TrayMenuModel {
+        tooltip: format!("SplitForti - {status_line}"),
+        status_line,
+        action,
+        action_text,
+        action_enabled,
+        show_text: match lang {
+            UiLanguage::En => "Show SplitForti".into(),
+            UiLanguage::Id => "Tampilkan SplitForti".into(),
+        },
+        quit_text: match lang {
+            UiLanguage::En => "Exit".into(),
+            UiLanguage::Id => "Keluar".into(),
+        },
     }
 }
 
@@ -148,6 +279,8 @@ struct TauriApp {
     inner: Arc<AppState>,
     cleanup_gate: Arc<CleanupGate>,
     exiting: AtomicBool,
+    notifications: Mutex<NotificationTracker>,
+    tray_signature: Mutex<Option<String>>,
 }
 
 impl TauriApp {
@@ -156,6 +289,8 @@ impl TauriApp {
             inner,
             cleanup_gate,
             exiting: AtomicBool::new(false),
+            notifications: Mutex::new(NotificationTracker::new()),
+            tray_signature: Mutex::new(None),
         }
     }
 }
@@ -212,7 +347,9 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     let cleanup_gate = Arc::new(CleanupGate::new());
     app.manage(TauriApp::new(state.clone(), cleanup_gate.clone()));
 
+    register_notification_actions(&handle);
     build_tray(&handle)?;
+    refresh_tray(&handle, None);
 
     // `--minimized` atau preferensi start minimized: tetap di tray tanpa
     // menampilkan jendela utama; tray, event status, dan pembersihan startup
@@ -312,41 +449,79 @@ fn spawn_network_monitor(state: Arc<AppState>) {
     });
 }
 
+fn current_tray_model(app: &AppHandle) -> TrayMenuModel {
+    if let Some(managed) = app.try_state::<TauriApp>() {
+        let status = managed.inner.status();
+        let settings = managed.inner.settings();
+        let last_profile_name = managed.inner.last_profile_name();
+        tray_menu_model(&status, &settings, last_profile_name.as_deref())
+    } else {
+        tray_menu_model(&VpnStatus::default(), &AppSettings::default(), None)
+    }
+}
+
+fn build_tray_menu(app: &AppHandle, model: &TrayMenuModel) -> tauri::Result<Menu<tauri::Wry>> {
+    let status_item = MenuItem::with_id(
+        app,
+        TRAY_MENU_STATUS,
+        &model.status_line,
+        false,
+        None::<&str>,
+    )?;
+    let action_item = MenuItem::with_id(
+        app,
+        TRAY_MENU_ACTION,
+        &model.action_text,
+        model.action_enabled,
+        None::<&str>,
+    )?;
+    let separator = PredefinedMenuItem::separator(app)?;
+    let show_item = MenuItem::with_id(app, TRAY_MENU_SHOW, &model.show_text, true, None::<&str>)?;
+    let quit_item = MenuItem::with_id(app, TRAY_MENU_QUIT, &model.quit_text, true, None::<&str>)?;
+    Menu::with_items(
+        app,
+        &[&status_item, &action_item, &separator, &show_item, &quit_item],
+    )
+}
+
+fn refresh_tray(app: &AppHandle, status_override: Option<&VpnStatus>) {
+    let Some(managed) = app.try_state::<TauriApp>() else {
+        return;
+    };
+    let status = status_override
+        .cloned()
+        .unwrap_or_else(|| managed.inner.status());
+    let settings = managed.inner.settings();
+    let last_profile_name = managed.inner.last_profile_name();
+    let model = tray_menu_model(&status, &settings, last_profile_name.as_deref());
+    let signature = tray_signature(&model);
+    {
+        let mut saved = lock_mutex(&managed.tray_signature);
+        if saved.as_deref() == Some(signature.as_str()) {
+            return;
+        }
+        *saved = Some(signature);
+    }
+    let Ok(menu) = build_tray_menu(app, &model) else {
+        return;
+    };
+    if let Some(tray) = app.tray_by_id(TRAY_ID) {
+        let _ = tray.set_menu(Some(menu));
+        let _ = tray.set_tooltip(Some(model.tooltip));
+    }
+}
+
 fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
-    let show_item = MenuItem::with_id(
-        handle,
-        TRAY_MENU_SHOW,
-        "Tampilkan SplitForti",
-        true,
-        None::<&str>,
-    )?;
-    let disconnect_item = MenuItem::with_id(
-        handle,
-        TRAY_MENU_DISCONNECT,
-        "Putuskan VPN",
-        true,
-        None::<&str>,
-    )?;
-    let separator = PredefinedMenuItem::separator(handle)?;
-    let quit_item = MenuItem::with_id(handle, TRAY_MENU_QUIT, "Keluar", true, None::<&str>)?;
-    let menu = Menu::with_items(
-        handle,
-        &[&show_item, &disconnect_item, &separator, &quit_item],
-    )?;
+    let model = current_tray_model(handle);
+    let menu = build_tray_menu(handle, &model)?;
 
     let mut builder = TrayIconBuilder::with_id(TRAY_ID)
-        .tooltip("SplitForti - Split-tunnel VPN")
+        .tooltip(model.tooltip)
         .menu(&menu)
         .show_menu_on_left_click(false)
         .on_menu_event(|app, event| match event.id().as_ref() {
             TRAY_MENU_SHOW => show_main_window(app),
-            TRAY_MENU_DISCONNECT => {
-                if let Some(managed) = app.try_state::<TauriApp>() {
-                    if let Err(e) = managed.inner.disconnect() {
-                        managed.inner.app_log("app", format!("Gagal memutuskan VPN: {e}"));
-                    }
-                }
-            }
+            TRAY_MENU_ACTION => handle_tray_action(app),
             TRAY_MENU_QUIT => request_quit(app),
             _ => {}
         })
@@ -366,6 +541,120 @@ fn build_tray(handle: &AppHandle) -> tauri::Result<()> {
     }
     builder.build(handle)?;
     Ok(())
+}
+
+/// Aksi cepat tray. Saat sibuk item aksi dinonaktifkan; pemeriksaan ulang di
+/// sini mencegah dua sesi dimulai bila menu basi.
+fn handle_tray_action(app: &AppHandle) {
+    let Some(managed) = app.try_state::<TauriApp>() else {
+        return;
+    };
+    let model = current_tray_model(app);
+    if !model.action_enabled {
+        return;
+    }
+    match model.action {
+        TrayAction::None => {}
+        TrayAction::Disconnect | TrayAction::CancelReconnect => {
+            if let Err(error) = managed.inner.disconnect() {
+                managed
+                    .inner
+                    .app_log("app", format!("Gagal memutuskan VPN dari tray: {error}"));
+            }
+        }
+        TrayAction::ConnectLast => {
+            let state = managed.inner.clone();
+            let gate = managed.cleanup_gate.clone();
+            let handle = app.clone();
+            tauri::async_runtime::spawn(async move {
+                gate.wait().await;
+                if state.is_shutting_down() {
+                    return;
+                }
+                let Some(profile_id) = state.settings().last_profile_id else {
+                    return;
+                };
+                if let Err(error) = state.connect(&profile_id, None, false) {
+                    state
+                        .app_log("app", format!("Gagal menghubungkan dari tray: {error}"));
+                    state.engine().add_warning(error);
+                    show_main_window(&handle);
+                }
+            });
+        }
+    }
+}
+
+/// Teruskan status ke pelacak notifikasi dan tampilkan toast native untuk
+/// kejadian baru (connect/disconnect/gagal/prompt OTP/reconnect).
+fn notify_for_status(app: &AppHandle, status: &VpnStatus) {
+    let Some(managed) = app.try_state::<TauriApp>() else {
+        return;
+    };
+    let settings = managed.inner.settings();
+    let notifications = {
+        let mut tracker = lock_mutex(&managed.notifications);
+        tracker.on_status(status, &settings)
+    };
+    for notification in &notifications {
+        deliver_notification(app, &managed.inner, notification);
+    }
+}
+
+/// Tampilkan notifikasi pembaruan tersedia sekali per versi.
+fn notify_update_available(app: &AppHandle, version: &str) {
+    let Some(managed) = app.try_state::<TauriApp>() else {
+        return;
+    };
+    let settings = managed.inner.settings();
+    let notification = {
+        let mut tracker = lock_mutex(&managed.notifications);
+        tracker.on_update_available(version, &settings)
+    };
+    if let Some(notification) = notification {
+        deliver_notification(app, &managed.inner, &notification);
+    }
+}
+
+fn deliver_notification(app: &AppHandle, state: &AppState, notification: &AppNotification) {
+    if !state.settings().notifications_enabled {
+        return;
+    }
+    let result = app
+        .notification()
+        .builder()
+        .title(&notification.title)
+        .body(&notification.body)
+        .extra(NOTIFICATION_EXTRA_ACTION, notification.action.event_kind())
+        .show();
+    if let Err(error) = result {
+        state.app_log(
+            "app",
+            format!("Peringatan: gagal menampilkan notifikasi desktop: {error}"),
+        );
+    }
+}
+
+/// Klik toast native membuka jendela utama lalu mengirim aksi ke UI agar
+/// modal yang relevan (prompt OTP/verifikasi atau pembaruan) dibuka.
+fn register_notification_actions(handle: &AppHandle) {
+    let action_handle = handle.clone();
+    let _ = handle.notification().on_action(move |performed| {
+        if performed.action_id() != "tap" {
+            return;
+        }
+        let action = performed
+            .notification()
+            .and_then(|notification| notification.extra().get(NOTIFICATION_EXTRA_ACTION))
+            .and_then(|value| value.as_str())
+            .and_then(NotificationAction::from_event_kind)
+            .unwrap_or(NotificationAction::OpenDashboard);
+        show_main_window(&action_handle);
+        let _ = action_handle.emit(
+            "notification-action",
+            serde_json::json!({ "action": action.event_kind() }),
+        );
+    });
 }
 
 fn show_main_window(app: &AppHandle) {
@@ -411,17 +700,26 @@ fn list_profiles(app: State<'_, TauriApp>) -> Vec<ProfileListItem> {
 
 #[tauri::command(rename_all = "snake_case")]
 fn save_profile(
+    handle: AppHandle,
     app: State<'_, TauriApp>,
     profile: VpnProfile,
     password: Option<String>,
     save_password: bool,
 ) -> Result<ProfileListItem, String> {
-    app.inner.save_profile(profile, password, save_password)
+    let saved = app.inner.save_profile(profile, password, save_password)?;
+    refresh_tray(&handle, None);
+    Ok(saved)
 }
 
 #[tauri::command(rename_all = "snake_case")]
-fn delete_profile(app: State<'_, TauriApp>, id: String) -> Result<(), String> {
-    app.inner.delete_profile(&id)
+fn delete_profile(
+    handle: AppHandle,
+    app: State<'_, TauriApp>,
+    id: String,
+) -> Result<(), String> {
+    app.inner.delete_profile(&id)?;
+    refresh_tray(&handle, None);
+    Ok(())
 }
 
 #[tauri::command]
@@ -538,8 +836,14 @@ fn get_settings(app: State<'_, TauriApp>) -> AppSettings {
 }
 
 #[tauri::command]
-fn set_settings(app: State<'_, TauriApp>, settings: AppSettings) -> Result<AppSettings, String> {
-    app.inner.apply_ui_settings(settings)
+fn set_settings(
+    handle: AppHandle,
+    app: State<'_, TauriApp>,
+    settings: AppSettings,
+) -> Result<AppSettings, String> {
+    let saved = app.inner.apply_ui_settings(settings)?;
+    refresh_tray(&handle, None);
+    Ok(saved)
 }
 
 /// Jalankan ulang aplikasi sebagai Administrator (memicu UAC). Proses saat ini
@@ -567,7 +871,15 @@ async fn relaunch_as_admin(app: AppHandle) -> Result<(), String> {
 /// Periksa pembaruan aplikasi lewat manifest `latest.json` bertanda tangan.
 #[tauri::command]
 async fn check_update(app: AppHandle) -> Result<UpdateInfo, String> {
-    update::check_for_update(&app).await
+    let result = update::check_for_update(&app).await;
+    if let Ok(info) = &result {
+        if info.has_update {
+            if let Some(version) = info.latest_version.as_deref() {
+                notify_update_available(&app, version);
+            }
+        }
+    }
+    result
 }
 
 /// Unduh, verifikasi, dan pasang pembaruan.
@@ -593,6 +905,7 @@ fn exit_app(app: AppHandle) {
 /// Jalankan aplikasi Tauri SplitForti.
 pub fn run() {
     tauri::Builder::default()
+        .plugin(tauri_plugin_notification::init())
         .plugin(tauri_plugin_single_instance::init(|app, _args, _cwd| {
             show_main_window(app);
         }))
@@ -651,8 +964,13 @@ pub fn run() {
 
 #[cfg(test)]
 mod tests {
-    use super::{tray_status_text, CleanupGate};
-    use crate::models::{ConnectionPhase, ReconnectPhase, ReconnectStatus, VpnStatus};
+    use super::{
+        tray_menu_model, tray_status_line, CleanupGate, TrayAction, TrayMenuModel,
+    };
+    use crate::models::{
+        AppSettings, ConnectionPhase, ReconnectPhase, ReconnectStatus, VpnStatus,
+    };
+    use crate::notifications::UiLanguage;
     use std::sync::Arc;
     use std::time::Duration;
 
@@ -707,10 +1025,12 @@ mod tests {
             delay_seconds: Some(3),
             message: Some("putus".into()),
         });
-        let text = tray_status_text(&status);
+        let text = tray_status_line(&status, UiLanguage::Id);
         assert!(text.contains("Menunggu reconnect"), "{text}");
         assert!(text.contains("1/5"), "{text}");
         assert!(text.contains("3 dtk"), "{text}");
+        let en = tray_status_line(&status, UiLanguage::En);
+        assert!(en.contains("Reconnect in 3s"), "{en}");
 
         status.reconnect = Some(ReconnectStatus {
             phase: ReconnectPhase::Trying,
@@ -719,7 +1039,7 @@ mod tests {
             delay_seconds: None,
             message: None,
         });
-        let text = tray_status_text(&status);
+        let text = tray_status_line(&status, UiLanguage::Id);
         assert!(text.contains("Mencoba reconnect"), "{text}");
         assert!(text.contains("2/5"), "{text}");
 
@@ -730,13 +1050,116 @@ mod tests {
             delay_seconds: None,
             message: Some("gagal".into()),
         });
-        let text = tray_status_text(&status);
+        let text = tray_status_line(&status, UiLanguage::Id);
         assert!(text.contains("Reconnect gagal"), "{text}");
         assert!(text.contains("5 percobaan"), "{text}");
 
         status.reconnect = None;
         status.phase = ConnectionPhase::Connected;
         status.active_profile_name = Some("Kantor".into());
-        assert_eq!(tray_status_text(&status), "SplitForti - Terhubung: Kantor");
+        assert_eq!(tray_status_line(&status, UiLanguage::Id), "Terhubung: Kantor");
+        assert_eq!(
+            tray_status_line(&status, UiLanguage::En),
+            "Connected: Kantor"
+        );
+    }
+
+    fn settings(language: &str) -> AppSettings {
+        AppSettings {
+            language: Some(language.to_string()),
+            ..AppSettings::default()
+        }
+    }
+
+    #[test]
+    fn tray_menu_offers_connect_and_disconnect_for_last_profile() {
+        let mut status = VpnStatus {
+            phase: ConnectionPhase::Disconnected,
+            ..VpnStatus::default()
+        };
+        let id = settings("id");
+        let model = tray_menu_model(&status, &id, Some("Kantor"));
+        assert_eq!(model.status_line, "Terputus");
+        assert_eq!(model.action, TrayAction::ConnectLast);
+        assert!(model.action_enabled);
+        assert_eq!(model.action_text, "Hubungkan Kantor");
+        assert_eq!(model.show_text, "Tampilkan SplitForti");
+        assert_eq!(model.quit_text, "Keluar");
+
+        // Tanpa profil terakhir, aksi connect dinonaktifkan.
+        let model = tray_menu_model(&status, &id, None);
+        assert_eq!(model.action, TrayAction::None);
+        assert!(!model.action_enabled);
+        assert_eq!(model.action_text, "Hubungkan profil terakhir");
+
+        // Bahasa Inggris.
+        let en = settings("en");
+        let model = tray_menu_model(&status, &en, Some("Office"));
+        assert_eq!(model.status_line, "Disconnected");
+        assert_eq!(model.action_text, "Connect Office");
+        assert_eq!(model.show_text, "Show SplitForti");
+        assert_eq!(model.quit_text, "Exit");
+
+        status.phase = ConnectionPhase::Connected;
+        status.active_profile_name = Some("Kantor".into());
+        let model: TrayMenuModel = tray_menu_model(&status, &id, Some("Kantor"));
+        assert_eq!(model.action, TrayAction::Disconnect);
+        assert!(model.action_enabled);
+        assert_eq!(model.action_text, "Putuskan VPN");
+        assert_eq!(model.status_line, "Terhubung: Kantor");
+    }
+
+    #[test]
+    fn tray_menu_locks_actions_while_busy_and_cancels_reconnect_when_waiting() {
+        let id = settings("id");
+        for phase in [ConnectionPhase::Connecting, ConnectionPhase::Disconnecting] {
+            let status = VpnStatus {
+                phase,
+                ..VpnStatus::default()
+            };
+            let model = tray_menu_model(&status, &id, Some("Kantor"));
+            assert_eq!(model.action, TrayAction::None);
+            assert!(!model.action_enabled, "aksi harus terkunci saat sibuk");
+        }
+
+        let mut status = VpnStatus {
+            phase: ConnectionPhase::Disconnected,
+            reconnect: Some(ReconnectStatus {
+                phase: ReconnectPhase::Trying,
+                attempt: 2,
+                max_attempts: 5,
+                delay_seconds: None,
+                message: None,
+            }),
+            ..VpnStatus::default()
+        };
+        let model = tray_menu_model(&status, &id, Some("Kantor"));
+        assert_eq!(model.action, TrayAction::None);
+        assert!(!model.action_enabled);
+
+        status.reconnect = Some(ReconnectStatus {
+            phase: ReconnectPhase::Waiting,
+            attempt: 1,
+            max_attempts: 5,
+            delay_seconds: Some(3),
+            message: None,
+        });
+        let model = tray_menu_model(&status, &id, Some("Kantor"));
+        assert_eq!(model.action, TrayAction::CancelReconnect);
+        assert!(model.action_enabled);
+        assert_eq!(model.action_text, "Batalkan Reconnect");
+
+        status.reconnect = Some(ReconnectStatus {
+            phase: ReconnectPhase::Failed,
+            attempt: 5,
+            max_attempts: 5,
+            delay_seconds: None,
+            message: None,
+        });
+        let model = tray_menu_model(&status, &id, Some("Kantor"));
+        assert_eq!(model.action, TrayAction::ConnectLast);
+        assert!(model.action_enabled);
+        assert_eq!(model.action_text, "Hubungkan Kantor");
+        assert!(model.status_line.contains("Reconnect gagal"));
     }
 }
