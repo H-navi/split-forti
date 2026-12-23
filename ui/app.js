@@ -105,6 +105,17 @@
     appInfo: null,
     allowlist: { routes: [], domains: [], errors: [] },
     allowlistPreview: null,
+    settings: {
+      language: null,
+      start_with_windows: false,
+      start_minimized: false,
+      auto_check_updates: true,
+      close_to_tray: true,
+      notifications_enabled: true,
+      auto_reconnect: false,
+    },
+    settingsSaving: false,
+    settingsDirty: false,
     activeTab: 'dashboard',
     selectedProfileId: '',
     editorOpen: false,
@@ -317,6 +328,22 @@
       routes: Array.isArray(value && value.routes) ? value.routes : [],
       domains: Array.isArray(value && value.domains) ? value.domains : [],
       errors: Array.isArray(value && value.errors) ? value.errors : [],
+    };
+  }
+
+  function normalizeSettings(value) {
+    const src = value && typeof value === 'object' ? value : {};
+    const rawLang = typeof src.language === 'string' ? src.language.trim().toLowerCase() : '';
+    const language = rawLang === 'en' || rawLang === 'id' ? rawLang : null;
+    const bool = (key, fallback) => (typeof src[key] === 'boolean' ? src[key] : fallback);
+    return {
+      language,
+      start_with_windows: bool('start_with_windows', false),
+      start_minimized: bool('start_minimized', false),
+      auto_check_updates: bool('auto_check_updates', true),
+      close_to_tray: bool('close_to_tray', true),
+      notifications_enabled: bool('notifications_enabled', true),
+      auto_reconnect: bool('auto_reconnect', false),
     };
   }
 
@@ -551,7 +578,7 @@
   /* -------------------------------------------------------------- navigation */
 
   function switchTab(tab) {
-    const target = ['dashboard', 'profiles', 'allowlist', 'logs'].includes(tab) ? tab : 'dashboard';
+    const target = ['dashboard', 'profiles', 'allowlist', 'logs', 'settings'].includes(tab) ? tab : 'dashboard';
     state.activeTab = target;
     document.querySelectorAll('.nav-btn').forEach((btn) => {
       btn.classList.toggle('is-active', btn.dataset.tab === target);
@@ -693,6 +720,140 @@
       }
     } catch (err) {
       toast('error', t('toast.loadAppInfoFailed', { err: errMessage(err) }));
+    }
+  }
+
+  /* ---------------------------------------------------------------- setelan */
+
+  const SETTINGS_BOOLEAN_FIELDS = [
+    ['start_with_windows', 'settings-start-with-windows'],
+    ['start_minimized', 'settings-start-minimized'],
+    ['close_to_tray', 'settings-close-to-tray'],
+    ['auto_check_updates', 'settings-auto-check-updates'],
+    ['notifications_enabled', 'settings-notifications'],
+    ['auto_reconnect', 'settings-auto-reconnect'],
+  ];
+
+  let settingsSaveChain = Promise.resolve();
+
+  function enqueueSettingsSave(settings) {
+    const payload = normalizeSettings(settings);
+    const task = settingsSaveChain.then(() => invoke('set_settings', { settings: payload }));
+    settingsSaveChain = task.then(
+      () => undefined,
+      () => undefined,
+    );
+    return task;
+  }
+
+  function renderSettingsLanguageField() {
+    const select = $('settings-language');
+    if (!select) return;
+    const settings = normalizeSettings(state.settings);
+    const target = settings.language || state.lang || 'en';
+    if (select.value !== target) select.value = target;
+  }
+
+  function renderSettings() {
+    renderSettingsLanguageField();
+    const settings = normalizeSettings(state.settings);
+    for (const [key, id] of SETTINGS_BOOLEAN_FIELDS) {
+      const input = $(id);
+      if (input) input.checked = Boolean(settings[key]);
+    }
+  }
+
+  function collectSettingsForm() {
+    const settings = normalizeSettings(state.settings);
+    const select = $('settings-language');
+    if (select && (select.value === 'en' || select.value === 'id')) {
+      settings.language = select.value;
+    } else if (!settings.language) {
+      settings.language = state.lang || 'en';
+    }
+    for (const [key, id] of SETTINGS_BOOLEAN_FIELDS) {
+      const input = $(id);
+      if (input) settings[key] = Boolean(input.checked);
+    }
+    return settings;
+  }
+
+  async function persistLanguagePreference(lang, options) {
+    const opts = options || {};
+    const target = lang === 'id' ? 'id' : 'en';
+    const settings = Object.assign({}, normalizeSettings(state.settings), { language: target });
+    state.settings = settings;
+    renderSettingsLanguageField();
+    if (!tauri || !state.ready) return;
+    try {
+      const saved = normalizeSettings(await enqueueSettingsSave(settings));
+      const current = normalizeSettings(state.settings);
+      state.settings =
+        current.language === saved.language
+          ? saved
+          : Object.assign({}, saved, { language: current.language });
+      renderSettingsLanguageField();
+      if (!state.settingsDirty) renderSettings();
+    } catch (err) {
+      if (!opts.silent) {
+        toast('error', t('settings.saveFailed', { err: errMessage(err) }));
+      }
+    }
+  }
+
+  async function handleSettingsSave(event) {
+    if (event) event.preventDefault();
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.settingsSaving) return;
+
+    const before = normalizeSettings(state.settings);
+    const next = collectSettingsForm();
+    const button = $('btn-settings-save');
+    state.settingsSaving = true;
+    setButtonBusy(button, true, t('settings.saving'));
+    try {
+      const saved = normalizeSettings(await enqueueSettingsSave(next));
+      state.settings = saved;
+      state.settingsDirty = false;
+      renderSettings();
+
+      const targetLang = saved.language || state.lang;
+      if (targetLang !== state.lang) applyLanguage(targetLang);
+
+      if (!before.auto_check_updates && saved.auto_check_updates && !state.update.info && !updateBusy()) {
+        checkForUpdate({ silent: true });
+      }
+      toast('success', t('settings.saved'));
+    } catch (err) {
+      state.settingsDirty = true;
+      toast('error', t('settings.saveFailed', { err: errMessage(err) }));
+    } finally {
+      state.settingsSaving = false;
+      setButtonBusy(button, false);
+    }
+  }
+
+  async function handleSettingsReload() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.settingsSaving) return;
+    try {
+      await settingsSaveChain;
+      const loaded = normalizeSettings(await invoke('get_settings'));
+      state.settings = loaded;
+      state.settingsDirty = false;
+      renderSettings();
+
+      const targetLang = loaded.language || state.lang;
+      if (targetLang !== state.lang) applyLanguage(targetLang);
+      toast('success', t('settings.reloaded'));
+    } catch (err) {
+      toast('error', t('settings.loadFailed', { err: errMessage(err) }));
     }
   }
 
@@ -2408,9 +2569,23 @@
     document.querySelectorAll('#lang-switch .seg').forEach((btn) => {
       btn.addEventListener('click', () => {
         const lang = btn.dataset.lang;
-        if (lang && lang !== state.lang) applyLanguage(lang);
+        if (state.settingsSaving) return;
+        if (lang && lang !== state.lang) {
+          applyLanguage(lang);
+          persistLanguagePreference(lang);
+        }
       });
     });
+
+    // Pengaturan aplikasi
+    $('settings-form').addEventListener('submit', handleSettingsSave);
+    $('settings-form').addEventListener('input', () => {
+      state.settingsDirty = true;
+    });
+    $('settings-form').addEventListener('change', () => {
+      state.settingsDirty = true;
+    });
+    $('btn-settings-reload').addEventListener('click', handleSettingsReload);
 
     // Dasbor
     $('dashboard-profile').addEventListener('change', (event) => {
@@ -2545,6 +2720,7 @@
     renderStatus();
     renderAllowlistPreview(state.allowlistPreview || normalizeAllowlist(state.allowlist));
     updateAllowlistNavCount();
+    renderSettingsLanguageField();
     renderLogs();
     updateNavLogDot();
     syncPromptModal();
@@ -2595,6 +2771,7 @@
     renderProfiles();
     renderStatus();
     renderAllowlistEditor();
+    renderSettings();
     renderLogs();
     updateNavLogDot();
     syncPromptModal();
@@ -2628,9 +2805,22 @@
       state.logs = Array.isArray(boot.logs) ? boot.logs.slice(-MAX_LOGS) : [];
       state.status = boot.status || null;
       state.allowlist = normalizeAllowlist(boot.allowlist);
+      state.settings = normalizeSettings(boot.settings);
       state.lastShownError = boot.status && boot.status.last_error ? boot.status.last_error : null;
       state.lastWarningsKey = JSON.stringify((boot.status && boot.status.warnings) || []);
       state.ready = true;
+
+      // Preferensi bahasa backend menjadi acuan bila tersimpan; bila belum ada,
+      // bahasa aktif UI (localStorage/deteksi) disinkronkan ke backend.
+      let needsLanguageSync = false;
+      if (state.settings.language && state.settings.language !== state.lang) {
+        applyLanguage(state.settings.language);
+      } else if (!state.settings.language) {
+        state.settings = Object.assign({}, normalizeSettings(state.settings), {
+          language: state.lang || 'en',
+        });
+        needsLanguageSync = true;
+      }
 
       // Gabungkan log yang datang sebelum bootstrap selesai (tanpa duplikat).
       for (const entry of pendingLogs) {
@@ -2649,6 +2839,8 @@
 
       renderAll();
 
+      if (needsLanguageSync) persistLanguagePreference(state.lang, { silent: true });
+
       if (pendingStatus) {
         const queued = pendingStatus;
         pendingStatus = null;
@@ -2662,7 +2854,9 @@
       toast('error', t('toast.loadInitialFailed', { err: errMessage(err) }));
     }
     maybeShowElevationPrompt();
-    if (tauri) checkForUpdate({ silent: true });
+    if (tauri && normalizeSettings(state.settings).auto_check_updates) {
+      checkForUpdate({ silent: true });
+    }
   }
 
   if (document.readyState === 'loading') {

@@ -17,11 +17,12 @@ use crate::credentials::CredentialStore;
 use crate::engine::{SessionSpec, StatusObserver, VpnEngine};
 use crate::importers::{parse_import_all_with, parse_import_with, ImportOptions};
 use crate::models::{
-    AllowlistPreview, AppInfo, Bootstrap, ConnectionPhase, ImportAllResult, ImportCommitResult,
-    ImportPreview, LogEntry, ProfileListItem, VpnProfile, VpnStatus,
+    AllowlistPreview, AppInfo, AppSettings, Bootstrap, ConnectionPhase, ImportAllResult,
+    ImportCommitResult, ImportPreview, LogEntry, ProfileListItem, VpnProfile, VpnStatus,
 };
 use crate::network::NetworkConfigurator;
 use crate::paths::{self, AppPaths, ResourcePaths};
+use crate::settings::{validate_settings, AutostartManager, SettingsStore};
 use crate::store::ProfileStore;
 
 pub const MAX_LOG_ENTRIES: usize = 1000;
@@ -74,6 +75,8 @@ pub struct AppStateConfig {
     pub logs: Arc<LogBuffer>,
     pub elevation: bool,
     pub credential_backend: String,
+    /// Pengelola autostart Windows; pada pengujian memakai implementasi palsu.
+    pub autostart: Arc<dyn AutostartManager>,
 }
 
 /// State bersama untuk semua perintah Tauri.
@@ -81,6 +84,8 @@ pub struct AppState {
     paths: AppPaths,
     resources: Option<ResourcePaths>,
     profiles: Mutex<ProfileStore>,
+    settings: Mutex<SettingsStore>,
+    autostart: Arc<dyn AutostartManager>,
     credentials: Arc<dyn CredentialStore>,
     network: Arc<dyn NetworkConfigurator>,
     engine: Arc<VpnEngine>,
@@ -140,6 +145,7 @@ impl AppState {
             logs,
             elevation,
             credential_backend,
+            autostart,
         } = config;
 
         let mut warnings: Vec<String> = Vec::new();
@@ -148,6 +154,8 @@ impl AppState {
         }
         let (store, store_warnings) = ProfileStore::load(&paths.profiles_path);
         warnings.extend(store_warnings);
+        let (settings_store, settings_warnings) = SettingsStore::load(&paths.settings_path);
+        warnings.extend(settings_warnings);
 
         let resources = resources_dir.map(|dir| ResourcePaths::from_root(absolutize(dir)));
         let engine = Arc::new(VpnEngine::new(network.clone(), observer.clone()));
@@ -156,6 +164,8 @@ impl AppState {
             paths,
             resources,
             profiles: Mutex::new(store),
+            settings: Mutex::new(settings_store),
+            autostart,
             credentials,
             network,
             engine,
@@ -197,6 +207,56 @@ impl AppState {
         self.profiles
             .lock()
             .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    fn lock_settings(&self) -> MutexGuard<'_, SettingsStore> {
+        self.settings
+            .lock()
+            .unwrap_or_else(|poisoned| poisoned.into_inner())
+    }
+
+    /// Preferensi aplikasi yang sedang aktif.
+    pub fn settings(&self) -> AppSettings {
+        self.lock_settings().settings().clone()
+    }
+
+    /// Validasi, terapkan perubahan autostart Windows bila perlu, lalu simpan
+    /// preferensi secara atomik. Registry tidak disentuh saat autostart tetap
+    /// nonaktif. Bila penulisan gagal, perubahan registry dikembalikan.
+    pub fn set_settings(&self, settings: AppSettings) -> Result<AppSettings, String> {
+        let next = validate_settings(settings)?;
+        let mut store = self.lock_settings();
+        let previous = store.settings().clone();
+        let autostart_changed = previous.start_with_windows != next.start_with_windows
+            || (next.start_with_windows
+                && previous.start_minimized != next.start_minimized);
+        if autostart_changed {
+            self.autostart
+                .apply(next.start_with_windows, next.start_minimized)?;
+        }
+        match store.set(next) {
+            Ok(saved) => {
+                drop(store);
+                self.app_log("app", "Pengaturan aplikasi disimpan.");
+                Ok(saved)
+            }
+            Err(error) => {
+                if autostart_changed {
+                    if let Err(revert_error) = self
+                        .autostart
+                        .apply(previous.start_with_windows, previous.start_minimized)
+                    {
+                        self.app_log(
+                            "app",
+                            format!(
+                                "Peringatan: gagal mengembalikan autostart Windows: {revert_error}"
+                            ),
+                        );
+                    }
+                }
+                Err(error)
+            }
+        }
     }
 
     fn has_saved_password(&self, profile_id: &str) -> bool {
@@ -645,6 +705,7 @@ impl AppState {
             logs: self.get_logs(),
             app_info: self.app_info(),
             allowlist: self.allowlist(),
+            settings: self.settings(),
         }
     }
 
@@ -742,11 +803,34 @@ mod tests {
         fn remove_gateway_route(&self, _gateway_ip: &str) {}
     }
 
+    #[derive(Default)]
+    struct MockAutostart {
+        calls: Mutex<Vec<(bool, bool)>>,
+        fail: AtomicBool,
+    }
+
+    impl MockAutostart {
+        fn calls(&self) -> Vec<(bool, bool)> {
+            self.calls.lock().unwrap().clone()
+        }
+    }
+
+    impl AutostartManager for MockAutostart {
+        fn apply(&self, enabled: bool, start_minimized: bool) -> Result<(), String> {
+            if self.fail.load(Ordering::SeqCst) {
+                return Err("akses registry ditolak".into());
+            }
+            self.calls.lock().unwrap().push((enabled, start_minimized));
+            Ok(())
+        }
+    }
+
     struct Harness {
         _dir: tempfile::TempDir,
         state: AppState,
         credentials: Arc<MemoryCredentialStore>,
         network: Arc<TestNetwork>,
+        autostart: Arc<MockAutostart>,
         logs: Arc<LogBuffer>,
         observer: Arc<TestObserver>,
     }
@@ -777,6 +861,7 @@ mod tests {
             let observer = Arc::new(TestObserver::new(logs.clone()));
             let credentials = Arc::new(MemoryCredentialStore::new());
             let network = Arc::new(TestNetwork::new());
+            let autostart = Arc::new(MockAutostart::default());
             let state = AppState::new(AppStateConfig {
                 paths,
                 resources_dir,
@@ -786,12 +871,14 @@ mod tests {
                 logs: logs.clone(),
                 elevation,
                 credential_backend: "Memori (uji)".into(),
+                autostart: autostart.clone() as Arc<dyn AutostartManager>,
             });
             Self {
                 _dir: dir,
                 state,
                 credentials,
                 network,
+                autostart,
                 logs,
                 observer,
             }
@@ -1317,6 +1404,7 @@ set-routes = 1
             logs: logs.clone(),
             elevation: false,
             credential_backend: "Memori (uji)".into(),
+            autostart: Arc::new(MockAutostart::default()) as Arc<dyn AutostartManager>,
         });
 
         let boot = state.bootstrap();
@@ -1362,6 +1450,7 @@ set-routes = 1
             logs,
             elevation: false,
             credential_backend: "Memori (uji)".into(),
+            autostart: Arc::new(MockAutostart::default()) as Arc<dyn AutostartManager>,
         });
 
         let boot = state.bootstrap();
@@ -1452,6 +1541,92 @@ set-routes = 1
         assert_eq!(last.stream, "app");
         assert_eq!(last.line, "halo");
         assert!(last.timestamp_ms > 0);
+    }
+
+    #[test]
+    fn settings_persist_and_autostart_only_changes_when_option_toggled() {
+        let h = Harness::new(true, false);
+        assert_eq!(h.state.bootstrap().settings, AppSettings::default());
+        assert!(h.autostart.calls().is_empty());
+
+        let mut next = AppSettings::default();
+        next.language = Some("id".into());
+        next.start_minimized = true;
+        let saved = h.state.set_settings(next.clone()).unwrap();
+        assert_eq!(saved, next);
+        assert_eq!(h.state.settings(), next);
+        // Autostart tetap nonaktif: registry tidak boleh disentuh.
+        assert!(h.autostart.calls().is_empty());
+        let (reloaded, warnings) = SettingsStore::load(h.state.paths().settings_path.clone());
+        assert!(warnings.is_empty(), "{warnings:?}");
+        assert_eq!(reloaded.settings(), &next);
+
+        // Aktifkan autostart: registry menerima flag minimized.
+        let mut enabled = next.clone();
+        enabled.start_with_windows = true;
+        enabled.start_minimized = true;
+        h.state.set_settings(enabled.clone()).unwrap();
+        assert_eq!(h.autostart.calls(), vec![(true, true)]);
+
+        // Ubah start minimized saat autostart aktif: perbarui entri Run.
+        enabled.start_minimized = false;
+        h.state.set_settings(enabled.clone()).unwrap();
+        assert_eq!(h.autostart.calls(), vec![(true, true), (true, false)]);
+
+        // Nonaktifkan autostart: hapus entri registry.
+        enabled.start_with_windows = false;
+        h.state.set_settings(enabled.clone()).unwrap();
+        assert_eq!(
+            h.autostart.calls(),
+            vec![(true, true), (true, false), (false, false)]
+        );
+
+        // Perubahan lain saat autostart nonaktif tidak menyentuh registry.
+        enabled.start_minimized = true;
+        h.state.set_settings(enabled).unwrap();
+        assert_eq!(
+            h.autostart.calls(),
+            vec![(true, true), (true, false), (false, false)]
+        );
+    }
+
+    #[test]
+    fn autostart_failure_keeps_settings_and_file_unchanged() {
+        let h = Harness::new(true, false);
+        h.autostart.fail.store(true, Ordering::SeqCst);
+        let mut next = AppSettings::default();
+        next.language = Some("id".into());
+        next.start_with_windows = true;
+        let err = h.state.set_settings(next).unwrap_err();
+        assert!(err.contains("akses registry ditolak"), "{err}");
+        assert_eq!(h.state.settings(), AppSettings::default());
+        assert!(!h.state.paths().settings_path.exists());
+        assert!(h.autostart.calls().is_empty());
+    }
+
+    #[test]
+    fn corrupt_settings_file_falls_back_to_defaults_with_warning() {
+        let dir = tempdir().unwrap();
+        let paths = AppPaths::from_dirs(dir.path().join("cfg"), dir.path().join("run"));
+        fs::create_dir_all(&paths.config_dir).unwrap();
+        fs::write(&paths.settings_path, "{ json rusak").unwrap();
+        let logs = Arc::new(LogBuffer::new(MAX_LOG_ENTRIES));
+        let observer = Arc::new(TestObserver::new(logs.clone()));
+        let state = AppState::new(AppStateConfig {
+            paths,
+            resources_dir: None,
+            credentials: Arc::new(MemoryCredentialStore::new()),
+            network: Arc::new(TestNetwork::new()),
+            observer: observer as Arc<dyn StatusObserver>,
+            logs,
+            elevation: false,
+            credential_backend: "Memori (uji)".into(),
+            autostart: Arc::new(MockAutostart::default()) as Arc<dyn AutostartManager>,
+        });
+        let boot = state.bootstrap();
+        assert_eq!(boot.settings, AppSettings::default());
+        assert!(boot.status.warnings.iter().any(|w| w.contains("rusak")));
+        assert!(state.paths().settings_path.with_extension("json.bak").exists());
     }
 
     #[test]

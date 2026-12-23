@@ -55,6 +55,10 @@
           <span data-i18n="nav.logs">Logs</span>
           <span class="nav-dot" id="nav-log-dot" aria-hidden="true"></span>
         </button>
+        <button type="button" class="nav-btn" data-tab="settings">
+          <svg viewBox="0 0 24 24" width="18" height="18" aria-hidden="true"><path d="M19.14 12.94a7.07 7.07 0 0 0 .06-.94 7.07 7.07 0 0 0-.06-.94l2.03-1.58a.5.5 0 0 0 .12-.64l-1.92-3.32a.5.5 0 0 0-.61-.22l-2.39.96a7.03 7.03 0 0 0-1.62-.94l-.36-2.54a.5.5 0 0 0-.5-.42h-3.84a.5.5 0 0 0-.5.42l-.36 2.54c-.59.24-1.13.56-1.62.94l-2.39-.96a.5.5 0 0 0-.61.22L2.71 8.84a.5.5 0 0 0 .12.64l2.03 1.58a7.07 7.07 0 0 0 0 1.88l-2.03 1.58a.5.5 0 0 0-.12.64l1.92 3.32a.5.5 0 0 0 .61.22l2.39-.96c.49.38 1.03.7 1.62.94l.36 2.54a.5.5 0 0 0 .5.42h3.84a.5.5 0 0 0 .5-.42l.36-2.54c.59-.24 1.13-.56 1.62-.94l2.39.96a.5.5 0 0 0 .61-.22l1.92-3.32a.5.5 0 0 0-.12-.64l-2.03-1.58ZM12 15.5A3.5 3.5 0 1 1 12 8a3.5 3.5 0 0 1 0 7.5Z" fill="currentColor"/></svg>
+          <span data-i18n="nav.settings">Settings</span>
+        </button>
       </nav>
 
       <div class="sidebar-footer">
@@ -320,6 +324,89 @@
           </div>
           <div class="log-console" id="log-console" role="log" aria-live="off"></div>
         </div>
+      </section>
+
+      <!-- ============================ SETTINGS ============================ -->
+      <section class="view" id="view-settings" data-view="settings">
+        <header class="view-header">
+          <div>
+            <h2 data-i18n="settings.title">Settings</h2>
+            <p class="muted" data-i18n="settings.subtitle">Manage application preferences. Changes are saved to `%APPDATA%\SplitForti\settings.json`.</p>
+          </div>
+        </header>
+
+        <form id="settings-form" class="card editor-form settings-form" novalidate>
+          <section class="settings-section">
+            <h3 class="card-title" data-i18n="settings.sectionGeneral">General</h3>
+            <div class="field">
+              <label for="settings-language" data-i18n="settings.languageLabel">UI Language</label>
+              <select id="settings-language">
+                <option value="en" data-i18n="lang.en">English</option>
+                <option value="id" data-i18n="lang.id">Bahasa Indonesia</option>
+              </select>
+              <span class="hint" data-i18n="settings.languageHint">The selected language is applied to the interface and saved as the backend preference when you click Save Settings.</span>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3 class="card-title" data-i18n="settings.sectionStartup">Startup &amp; Window</h3>
+            <div class="settings-checks">
+              <label class="check settings-check">
+                <input type="checkbox" id="settings-start-with-windows" />
+                <span class="settings-check-text">
+                  <strong data-i18n="settings.startWithWindows">Start SplitForti with Windows</strong>
+                  <span class="hint" data-i18n="settings.startWithWindowsHint">Registers the app in the current user's Windows startup list (HKCU). Disabling removes the registry entry.</span>
+                </span>
+              </label>
+              <label class="check settings-check">
+                <input type="checkbox" id="settings-start-minimized" />
+                <span class="settings-check-text">
+                  <strong data-i18n="settings.startMinimized">Start minimized to tray</strong>
+                  <span class="hint" data-i18n="settings.startMinimizedHint">Keeps the main window hidden on startup. The tray icon, status, and VPN service keep running.</span>
+                </span>
+              </label>
+              <label class="check settings-check">
+                <input type="checkbox" id="settings-close-to-tray" />
+                <span class="settings-check-text">
+                  <strong data-i18n="settings.closeToTray">Closing the window hides it to the tray</strong>
+                  <span class="hint" data-i18n="settings.closeToTrayHint">When disabled, closing the main window exits SplitForti after disconnecting the VPN.</span>
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <section class="settings-section">
+            <h3 class="card-title" data-i18n="settings.sectionBehavior">Updates &amp; Behavior</h3>
+            <div class="settings-checks">
+              <label class="check settings-check">
+                <input type="checkbox" id="settings-auto-check-updates" />
+                <span class="settings-check-text">
+                  <strong data-i18n="settings.autoCheckUpdates">Check for updates automatically on startup</strong>
+                  <span class="hint" data-i18n="settings.autoCheckUpdatesHint">Manual update checks remain available from the sidebar.</span>
+                </span>
+              </label>
+              <label class="check settings-check">
+                <input type="checkbox" id="settings-notifications" />
+                <span class="settings-check-text">
+                  <strong data-i18n="settings.notifications">Show desktop notifications</strong>
+                  <span class="hint" data-i18n="settings.notificationsHint">Used by connection, authentication, and update notifications.</span>
+                </span>
+              </label>
+              <label class="check settings-check">
+                <input type="checkbox" id="settings-auto-reconnect" />
+                <span class="settings-check-text">
+                  <strong data-i18n="settings.autoReconnect">Reconnect automatically when the VPN drops</strong>
+                  <span class="hint" data-i18n="settings.autoReconnectHint">The preference is saved now; reconnect behavior is applied in a later update.</span>
+                </span>
+              </label>
+            </div>
+          </section>
+
+          <div class="form-actions">
+            <button type="button" class="btn ghost" id="btn-settings-reload" data-i18n="common.reload">Reload</button>
+            <button type="submit" class="btn primary" id="btn-settings-save" data-i18n="settings.save">Save Settings</button>
+          </div>
+        </form>
       </section>
     </main>
   </div>

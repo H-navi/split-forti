@@ -55,6 +55,7 @@ pub struct AppPaths {
     pub runtime_dir: PathBuf,
     pub profiles_path: PathBuf,
     pub profiles_backup_path: PathBuf,
+    pub settings_path: PathBuf,
     pub routes_path: PathBuf,
     pub info_path: PathBuf,
     pub gateway_path: PathBuf,
@@ -82,6 +83,7 @@ impl AppPaths {
         Self {
             profiles_path: config_dir.join("profiles.json"),
             profiles_backup_path: config_dir.join("profiles.json.bak"),
+            settings_path: config_dir.join("settings.json"),
             runtime_dir: runtime_dir.clone(),
             routes_path: runtime_dir.join("active-routes.txt"),
             info_path: runtime_dir.join("active.info"),
@@ -355,6 +357,7 @@ mod tests {
         );
         assert_eq!(paths.profiles_path, Path::new(r"C:\Users\u\AppData\Roaming\SplitForti\profiles.json"));
         assert_eq!(paths.profiles_backup_path, Path::new(r"C:\Users\u\AppData\Roaming\SplitForti\profiles.json.bak"));
+        assert_eq!(paths.settings_path, Path::new(r"C:\Users\u\AppData\Roaming\SplitForti\settings.json"));
         assert_eq!(paths.routes_path, Path::new(r"C:\Users\u\AppData\Local\SplitForti\runtime\active-routes.txt"));
         assert_eq!(paths.info_path, Path::new(r"C:\Users\u\AppData\Local\SplitForti\runtime\active.info"));
         assert_eq!(paths.gateway_path, Path::new(r"C:\Users\u\AppData\Local\SplitForti\runtime\active-gateway.txt"));

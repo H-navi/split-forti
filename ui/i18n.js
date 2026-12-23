@@ -23,6 +23,7 @@
       'nav.profiles': 'Profiles',
       'nav.allowlist': 'Allowlist',
       'nav.logs': 'Logs',
+      'nav.settings': 'Settings',
 
       'phase.disconnected': 'Disconnected',
       'phase.connecting': 'Connecting...',
@@ -412,6 +413,40 @@
       'elevation.rerunning': 'Restarting...',
       'elevation.exiting': 'Exiting...',
 
+      'settings.title': 'Settings',
+      'settings.subtitle':
+        'Manage application preferences. Changes are saved to `%APPDATA%\\SplitForti\\settings.json`.',
+      'settings.sectionGeneral': 'General',
+      'settings.languageLabel': 'UI Language',
+      'settings.languageHint':
+        'The selected language is applied to the interface and saved as the backend preference when you click Save Settings.',
+      'settings.sectionStartup': 'Startup & Window',
+      'settings.startWithWindows': 'Start SplitForti with Windows',
+      'settings.startWithWindowsHint':
+        "Registers the app in the current user's Windows startup list (HKCU). Disabling removes the registry entry.",
+      'settings.startMinimized': 'Start minimized to tray',
+      'settings.startMinimizedHint':
+        'Keeps the main window hidden on startup. The tray icon, status, and VPN service keep running.',
+      'settings.closeToTray': 'Closing the window hides it to the tray',
+      'settings.closeToTrayHint':
+        'When disabled, closing the main window exits SplitForti after disconnecting the VPN.',
+      'settings.sectionBehavior': 'Updates & Behavior',
+      'settings.autoCheckUpdates': 'Check for updates automatically on startup',
+      'settings.autoCheckUpdatesHint':
+        'Manual update checks remain available from the sidebar.',
+      'settings.notifications': 'Show desktop notifications',
+      'settings.notificationsHint':
+        'Used by connection, authentication, and update notifications.',
+      'settings.autoReconnect': 'Reconnect automatically when the VPN drops',
+      'settings.autoReconnectHint':
+        'The preference is saved now; reconnect behavior is applied in a later update.',
+      'settings.save': 'Save Settings',
+      'settings.saving': 'Saving...',
+      'settings.saved': 'Settings saved.',
+      'settings.saveFailed': 'Failed to save settings: {err}',
+      'settings.loadFailed': 'Failed to load settings: {err}',
+      'settings.reloaded': 'Settings reloaded.',
+
       'confirm.title': 'Confirm',
       'confirm.ok': 'Delete',
     },
@@ -428,6 +463,7 @@
       'nav.profiles': 'Profil',
       'nav.allowlist': 'Allowlist',
       'nav.logs': 'Log',
+      'nav.settings': 'Pengaturan',
 
       'phase.disconnected': 'Terputus',
       'phase.connecting': 'Menghubungkan...',
@@ -818,6 +854,40 @@
       'elevation.run': 'Jalankan sebagai Administrator',
       'elevation.rerunning': 'Menjalankan ulang...',
       'elevation.exiting': 'Keluar...',
+
+      'settings.title': 'Pengaturan',
+      'settings.subtitle':
+        'Kelola preferensi aplikasi. Perubahan disimpan ke `%APPDATA%\\SplitForti\\settings.json`.',
+      'settings.sectionGeneral': 'Umum',
+      'settings.languageLabel': 'Bahasa Antarmuka',
+      'settings.languageHint':
+        'Bahasa yang dipilih diterapkan ke antarmuka dan disimpan sebagai preferensi backend saat Anda menekan Simpan Pengaturan.',
+      'settings.sectionStartup': 'Startup & Jendela',
+      'settings.startWithWindows': 'Mulai SplitForti bersama Windows',
+      'settings.startWithWindowsHint':
+        'Mendaftarkan aplikasi ke daftar startup pengguna Windows saat ini (HKCU). Menonaktifkan opsi ini menghapus entri registry.',
+      'settings.startMinimized': 'Mulai dalam keadaan minimized ke tray',
+      'settings.startMinimizedHint':
+        'Jendela utama tidak ditampilkan saat aplikasi dibuka. Ikon tray, status, dan layanan VPN tetap berjalan.',
+      'settings.closeToTray': 'Menutup jendela menyembunyikannya ke tray',
+      'settings.closeToTrayHint':
+        'Bila dinonaktifkan, menutup jendela utama akan keluar dari SplitForti setelah memutuskan VPN.',
+      'settings.sectionBehavior': 'Pembaruan & Perilaku',
+      'settings.autoCheckUpdates': 'Periksa pembaruan secara otomatis saat aplikasi dibuka',
+      'settings.autoCheckUpdatesHint':
+        'Pemeriksaan pembaruan manual tetap tersedia di sidebar.',
+      'settings.notifications': 'Tampilkan notifikasi desktop',
+      'settings.notificationsHint':
+        'Dipakai oleh notifikasi koneksi, autentikasi, dan pembaruan.',
+      'settings.autoReconnect': 'Hubungkan ulang otomatis saat VPN terputus',
+      'settings.autoReconnectHint':
+        'Preferensi disimpan sekarang; perilaku reconnect diterapkan pada pembaruan berikutnya.',
+      'settings.save': 'Simpan Pengaturan',
+      'settings.saving': 'Menyimpan...',
+      'settings.saved': 'Pengaturan disimpan.',
+      'settings.saveFailed': 'Gagal menyimpan pengaturan: {err}',
+      'settings.loadFailed': 'Gagal memuat pengaturan: {err}',
+      'settings.reloaded': 'Pengaturan dimuat ulang.',
 
       'confirm.title': 'Konfirmasi',
       'confirm.ok': 'Hapus',

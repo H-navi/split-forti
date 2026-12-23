@@ -335,6 +335,47 @@ pub struct UpdateProgress {
     pub percent: Option<f64>,
 }
 
+/// Preferensi aplikasi yang disimpan di `%APPDATA%\SplitForti\settings.json`.
+///
+/// Semua field memiliki nilai default sehingga berkas lama atau field yang
+/// belum ada tetap dapat dimuat dengan aman.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct AppSettings {
+    /// Bahasa aktif (`en` atau `id`). `None` berarti pengguna belum memilih
+    /// bahasa di backend; UI memakai preferensi lokal/peramban lalu
+    /// menyinkronkannya ke backend.
+    pub language: Option<String>,
+    /// Daftarkan SplitForti di `HKCU\...\Run` agar start bersama Windows.
+    pub start_with_windows: bool,
+    /// Mulai dalam keadaan tersembunyi ke tray (dipakai oleh `--minimized`
+    /// dan opsi autostart).
+    pub start_minimized: bool,
+    /// Periksa pembaruan secara otomatis saat aplikasi dibuka.
+    pub auto_check_updates: bool,
+    /// Tombol tutup jendela menyembunyikan aplikasi ke tray (bukan keluar).
+    pub close_to_tray: bool,
+    /// Preferensi notifikasi desktop (dipakai fitur notifikasi tray).
+    pub notifications_enabled: bool,
+    /// Preferensi auto-reconnect (perilaku koneksi dikerjakan pada sesi
+    /// berikutnya).
+    pub auto_reconnect: bool,
+}
+
+impl Default for AppSettings {
+    fn default() -> Self {
+        Self {
+            language: None,
+            start_with_windows: false,
+            start_minimized: false,
+            auto_check_updates: true,
+            close_to_tray: true,
+            notifications_enabled: true,
+            auto_reconnect: false,
+        }
+    }
+}
+
 /// Data awal yang dikirim saat UI dimuat.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Bootstrap {
@@ -345,4 +386,7 @@ pub struct Bootstrap {
     /// Allowlist global yang berlaku untuk semua profil.
     #[serde(default)]
     pub allowlist: AllowlistPreview,
+    /// Preferensi aplikasi yang tersimpan di `settings.json`.
+    #[serde(default)]
+    pub settings: AppSettings,
 }

@@ -15,6 +15,7 @@ pub mod models;
 pub mod network;
 pub mod paths;
 pub mod runtime_info;
+pub mod settings;
 pub mod store;
 pub mod update;
 
@@ -32,11 +33,12 @@ use crate::app::{AppState, AppStateConfig, LogBuffer, MAX_LOG_ENTRIES};
 use crate::credentials::{CredentialStore, KeyringCredentialStore};
 use crate::engine::StatusObserver;
 use crate::models::{
-    AllowlistPreview, AppInfo, Bootstrap, ImportAllResult, ImportCommitResult, ImportPreview,
-    LogEntry, ProfileListItem, UpdateInfo, VpnProfile, VpnStatus,
+    AllowlistPreview, AppInfo, AppSettings, Bootstrap, ImportAllResult, ImportCommitResult,
+    ImportPreview, LogEntry, ProfileListItem, UpdateInfo, VpnProfile, VpnStatus,
 };
 use crate::network::{is_elevated, NetworkConfigurator, WindowsNrpt};
 use crate::paths::{ensure_embedded_resources, resolve_resources_dir, AppPaths};
+use crate::settings::{has_minimized_flag, should_start_minimized, WindowsAutostart};
 
 const TRAY_ID: &str = "splitforti-tray";
 const TRAY_MENU_SHOW: &str = "tray-show";
@@ -158,6 +160,7 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
         logs,
         elevation,
         credential_backend: "Windows Credential Manager".into(),
+        autostart: Arc::new(WindowsAutostart::new()),
     }));
     if let Some(error) = extraction_error {
         state.app_log("app", error);
@@ -167,6 +170,19 @@ fn setup_app(app: &mut tauri::App) -> Result<(), Box<dyn std::error::Error>> {
     app.manage(TauriApp::new(state.clone(), cleanup_gate.clone()));
 
     build_tray(&handle)?;
+
+    // `--minimized` atau preferensi start minimized: tetap di tray tanpa
+    // menampilkan jendela utama; tray, event status, dan pembersihan startup
+    // tetap berjalan.
+    let start_minimized =
+        should_start_minimized(has_minimized_flag(std::env::args_os()), &state.settings());
+    if start_minimized {
+        if let Some(window) = handle.get_webview_window("main") {
+            let _ = window.hide();
+        }
+    } else {
+        show_main_window(&handle);
+    }
 
     // Bersihkan berkas runtime dan aturan NRPT sisa sesi sebelumnya di latar
     // belakang; perintah `connect` menunggu gerbang ini selesai.
@@ -400,6 +416,16 @@ fn get_app_info(app: State<'_, TauriApp>) -> AppInfo {
     app.inner.app_info()
 }
 
+#[tauri::command]
+fn get_settings(app: State<'_, TauriApp>) -> AppSettings {
+    app.inner.settings()
+}
+
+#[tauri::command]
+fn set_settings(app: State<'_, TauriApp>, settings: AppSettings) -> Result<AppSettings, String> {
+    app.inner.set_settings(settings)
+}
+
 /// Jalankan ulang aplikasi sebagai Administrator (memicu UAC). Proses saat ini
 /// akan keluar setelah proses baru berhasil dibuat; proses baru menunggu PID
 /// lama berhenti sebelum inisialisasi Tauri/single-instance.
@@ -467,7 +493,13 @@ pub fn run() {
                 if let Some(managed) = window.app_handle().try_state::<TauriApp>() {
                     if !managed.exiting.load(Ordering::SeqCst) {
                         api.prevent_close();
-                        let _ = window.hide();
+                        if managed.inner.settings().close_to_tray {
+                            let _ = window.hide();
+                        } else {
+                            // Pengguna memilih tombol tutup untuk keluar aplikasi.
+                            let _ = window.hide();
+                            request_quit(window.app_handle());
+                        }
                     }
                 }
             }
@@ -490,6 +522,8 @@ pub fn run() {
             get_logs,
             clear_logs,
             get_app_info,
+            get_settings,
+            set_settings,
             relaunch_as_admin,
             check_update,
             install_update,
