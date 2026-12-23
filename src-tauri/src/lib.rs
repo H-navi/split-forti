@@ -8,8 +8,10 @@ pub mod allowlist;
 pub mod app;
 pub mod backup;
 pub mod credentials;
+pub mod diagnostics;
 pub mod elevation;
 pub mod engine;
+pub mod file_dialog;
 pub mod importers;
 pub mod log_parser;
 pub mod models;
@@ -39,6 +41,9 @@ use crate::backup::{
     BackupExport, BackupImportMode, BackupImportResult, BackupPreview,
 };
 use crate::credentials::{CredentialStore, KeyringCredentialStore};
+use crate::diagnostics::{
+    DiagnosticsBundle, DiagnosticsSummary, LogExport,
+};
 use crate::engine::StatusObserver;
 use crate::models::{
     AllowlistPreview, AppInfo, AppSettings, Bootstrap, ConnectionPhase, ImportAllResult,
@@ -866,6 +871,71 @@ fn clear_logs(app: State<'_, TauriApp>) {
     app.inner.clear_logs();
 }
 
+/// Ekspor log yang sudah difilter/diredaksi ke lokasi pilihan pengguna.
+/// `Ok(None)` berarti dialog simpan dibatalkan.
+#[tauri::command(rename_all = "snake_case")]
+async fn export_logs(
+    app: State<'_, TauriApp>,
+    stream: Option<String>,
+    query: Option<String>,
+) -> Result<Option<LogExport>, String> {
+    let state = app.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let mut export = state.export_logs(stream.as_deref(), query.as_deref());
+        let Some(path) = file_dialog::save_text_with_dialog(
+            &export.filename,
+            &export.content,
+            "Simpan log SplitForti",
+        )?
+        else {
+            return Ok::<_, String>(None);
+        };
+        export.saved_path = Some(path.display().to_string());
+        Ok(Some(export))
+    })
+    .await
+    .map_err(|e| format!("Gagal mengekspor log: {e}"))?
+}
+
+/// Ringkasan paket diagnostics untuk ditampilkan sebelum pengguna menyimpan.
+#[tauri::command]
+async fn preview_diagnostics(
+    app: State<'_, TauriApp>,
+) -> Result<DiagnosticsSummary, String> {
+    let state = app.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let system = diagnostics::collect_system_network_snapshot();
+        Ok::<_, String>(state.build_diagnostics_bundle(&system).summary)
+    })
+    .await
+    .map_err(|e| format!("Gagal menyiapkan ringkasan diagnostics: {e}"))?
+}
+
+/// Rakit paket diagnostics teredaksi dan simpan ke lokasi pilihan pengguna.
+/// `Ok(None)` berarti dialog simpan dibatalkan.
+#[tauri::command]
+async fn export_diagnostics(
+    app: State<'_, TauriApp>,
+) -> Result<Option<DiagnosticsBundle>, String> {
+    let state = app.inner.clone();
+    tauri::async_runtime::spawn_blocking(move || {
+        let system = diagnostics::collect_system_network_snapshot();
+        let mut bundle = state.build_diagnostics_bundle(&system);
+        let Some(path) = file_dialog::save_text_with_dialog(
+            &bundle.filename,
+            &bundle.content,
+            "Simpan diagnostics SplitForti",
+        )?
+        else {
+            return Ok::<_, String>(None);
+        };
+        bundle.saved_path = Some(path.display().to_string());
+        Ok(Some(bundle))
+    })
+    .await
+    .map_err(|e| format!("Gagal mengekspor diagnostics: {e}"))?
+}
+
 #[tauri::command]
 fn get_app_info(app: State<'_, TauriApp>) -> AppInfo {
     app.inner.app_info()
@@ -995,6 +1065,9 @@ pub fn run() {
             get_status,
             get_logs,
             clear_logs,
+            export_logs,
+            preview_diagnostics,
+            export_diagnostics,
             get_app_info,
             get_settings,
             set_settings,

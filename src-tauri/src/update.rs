@@ -100,6 +100,13 @@ pub fn detect_update_mode(exe: &Path) -> UpdateMode {
     }
 }
 
+/// Mode distribusi executable yang sedang berjalan.
+pub fn current_mode() -> UpdateMode {
+    std::env::current_exe()
+        .map(|exe| detect_update_mode(&exe))
+        .unwrap_or(UpdateMode::Portable)
+}
+
 fn current_exe_and_mode() -> Result<(PathBuf, UpdateMode), String> {
     let exe = std::env::current_exe()
         .map_err(|e| format!("Gagal menentukan lokasi executable SplitForti: {e}"))?;

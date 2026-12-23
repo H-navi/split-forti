@@ -347,24 +347,56 @@
             <p class="muted" data-i18n="logs.subtitle">`openconnect` output and application messages. Buffer keeps the last 1000 entries.</p>
           </div>
           <div class="header-actions">
+            <button type="button" class="btn primary" id="btn-logs-export" data-i18n="logs.export">Save Log...</button>
             <button type="button" class="btn ghost" id="btn-logs-reload" data-i18n="common.reload">Reload</button>
             <button type="button" class="btn ghost" id="btn-logs-clear" data-i18n="logs.clear">Clear Log</button>
           </div>
         </header>
         <div class="card log-card">
           <div class="log-toolbar">
-            <div class="segmented" id="log-filters" role="group" data-i18n-aria-label="logs.filterAria" aria-label="Log stream filter">
-              <button type="button" class="seg is-active" data-filter="all" data-i18n="logs.filterAll">All</button>
-              <button type="button" class="seg" data-filter="app">App</button>
-              <button type="button" class="seg" data-filter="stdout">stdout</button>
-              <button type="button" class="seg" data-filter="stderr">stderr</button>
+            <div class="log-toolbar-main">
+              <div class="segmented" id="log-filters" role="group" data-i18n-aria-label="logs.filterAria" aria-label="Log stream filter">
+                <button type="button" class="seg is-active" data-filter="all" data-i18n="logs.filterAll">All</button>
+                <button type="button" class="seg" data-filter="app">App</button>
+                <button type="button" class="seg" data-filter="stdout">stdout</button>
+                <button type="button" class="seg" data-filter="stderr">stderr</button>
+              </div>
+              <input
+                type="search"
+                id="log-search"
+                class="log-search"
+                autocomplete="off"
+                spellcheck="false"
+                placeholder="Search log text..."
+                aria-label="Search log text"
+                data-i18n-placeholder="logs.searchPlaceholder"
+                data-i18n-aria-label="logs.searchAria"
+              />
             </div>
-            <label class="check small">
-              <input type="checkbox" id="log-autoscroll" checked />
-              <span data-i18n="logs.follow">Follow latest logs</span>
-            </label>
+            <div class="log-toolbar-side">
+              <span class="hint" id="log-count"></span>
+              <label class="check small">
+                <input type="checkbox" id="log-autoscroll" checked />
+                <span data-i18n="logs.follow">Follow latest logs</span>
+              </label>
+              <span class="log-paused hidden" id="log-paused" data-i18n="logs.paused">Auto-scroll paused</span>
+            </div>
           </div>
           <div class="log-console" id="log-console" role="log" aria-live="off"></div>
+        </div>
+        <div class="card diagnostics-card">
+          <div class="diagnostics-head">
+            <div>
+              <h3 class="card-title" data-i18n="diagnostics.title">Diagnostics Bundle</h3>
+              <p class="hint" data-i18n="diagnostics.intro">Create a text bundle with app version, distribution mode, connection status, concise adapter/route/NRPT info, and redacted logs. Review the summary before saving.</p>
+            </div>
+            <div class="diagnostics-actions">
+              <button type="button" class="btn ghost" id="btn-diagnostics-preview" data-i18n="diagnostics.preview">Preview Bundle</button>
+              <button type="button" class="btn primary" id="btn-diagnostics-export" data-i18n="diagnostics.export" disabled>Save Diagnostics...</button>
+            </div>
+          </div>
+          <div id="diagnostics-message" class="alert hidden" role="alert"></div>
+          <div id="diagnostics-preview" class="diagnostics-preview hidden"></div>
         </div>
       </section>
 

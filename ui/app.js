@@ -130,7 +130,13 @@
     editorSaving: false,
     logFilter: 'all',
     logAutoScroll: true,
+    logQuery: '',
+    logsExportBusy: false,
     unreadLogs: false,
+    diagnosticsPreview: null,
+    diagnosticsMessage: null,
+    diagnosticsBusy: false,
+    diagnosticsExportBusy: false,
     importFile: null,
     importPreview: null,
     importPreviewKey: null,
@@ -3373,8 +3379,27 @@
     if (state.logs.length > MAX_LOGS) state.logs.splice(0, state.logs.length - MAX_LOGS);
   }
 
-  function logMatchesFilter(entry, filter) {
-    return filter === 'all' || entry.stream === filter;
+  function logMatchesFilter(entry, filter, query) {
+    if (filter !== 'all' && entry.stream !== filter) return false;
+    const needle = String(query || '').trim().toLowerCase();
+    if (!needle) return true;
+    return (
+      String(entry.line || '').toLowerCase().includes(needle) ||
+      String(entry.stream || '').toLowerCase().includes(needle)
+    );
+  }
+
+  function updateLogPauseState() {
+    const hint = $('log-paused');
+    if (hint) hint.classList.toggle('hidden', Boolean(state.logAutoScroll));
+  }
+
+  function updateLogCount() {
+    const node = $('log-count');
+    if (!node) return;
+    const consoleEl = $('log-console');
+    const shown = consoleEl ? consoleEl.querySelectorAll('.log-row').length : 0;
+    node.textContent = t('logs.count', { shown, total: state.logs.length });
   }
 
   function createLogRow(entry) {
@@ -3388,19 +3413,31 @@
 
   function renderLogs() {
     const consoleEl = $('log-console');
-    const entries = state.logs.filter((entry) => logMatchesFilter(entry, state.logFilter));
+    if (!consoleEl) return;
+    const query = state.logQuery.trim();
+    const entries = state.logs.filter((entry) =>
+      logMatchesFilter(entry, state.logFilter, query),
+    );
+    const previousScroll = consoleEl.scrollTop;
     if (entries.length === 0) {
       const message =
         state.logs.length === 0
           ? t('logs.empty')
-          : t('logs.emptyFilter', { filter: state.logFilter });
+          : query
+            ? t('logs.emptySearch', { query })
+            : t('logs.emptyFilter', { filter: state.logFilter });
       consoleEl.replaceChildren(el('div', { class: 'log-empty', text: message }));
+      updateLogCount();
+      updateLogPauseState();
       return;
     }
     const fragment = document.createDocumentFragment();
     for (const entry of entries) fragment.appendChild(createLogRow(entry));
     consoleEl.replaceChildren(fragment);
     if (state.logAutoScroll) consoleEl.scrollTop = consoleEl.scrollHeight;
+    else consoleEl.scrollTop = previousScroll;
+    updateLogCount();
+    updateLogPauseState();
   }
 
   function appendLog(entry) {
@@ -3409,13 +3446,14 @@
     if (state.logs.length > MAX_LOGS) state.logs.shift();
 
     const consoleEl = $('log-console');
-    if (logMatchesFilter(entry, state.logFilter)) {
+    if (consoleEl && logMatchesFilter(entry, state.logFilter, state.logQuery.trim())) {
       const empty = consoleEl.querySelector('.log-empty');
       if (empty) empty.remove();
       consoleEl.appendChild(createLogRow(entry));
       while (consoleEl.children.length > MAX_LOGS) consoleEl.firstElementChild.remove();
       if (state.logAutoScroll) consoleEl.scrollTop = consoleEl.scrollHeight;
     }
+    updateLogCount();
 
     if (state.activeTab !== 'logs') {
       state.unreadLogs = true;
@@ -3440,8 +3478,11 @@
       await invoke('clear_logs');
       state.logs = [];
       state.unreadLogs = false;
+      state.diagnosticsPreview = null;
+      state.diagnosticsMessage = null;
       updateNavLogDot();
       renderLogs();
+      renderDiagnosticsUI();
     } catch (err) {
       toast('error', t('toast.clearLogsFailed', { err: errMessage(err) }));
     }
@@ -3453,6 +3494,238 @@
       btn.classList.toggle('is-active', btn.dataset.filter === state.logFilter);
     });
     renderLogs();
+  }
+
+  async function handleExportLogs() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.logsExportBusy) return;
+    const button = $('btn-logs-export');
+    state.logsExportBusy = true;
+    setButtonBusy(button, true, t('logs.exporting'));
+    try {
+      const result = await invoke('export_logs', {
+        stream: state.logFilter,
+        query: state.logQuery.trim() || null,
+      });
+      if (!result) return;
+      const filename = result.filename ? String(result.filename) : 'splitforti-logs.txt';
+      const savedPath = result.saved_path ? String(result.saved_path) : null;
+      toast(
+        'success',
+        savedPath
+          ? t('logs.exportedPath', { path: savedPath })
+          : t('logs.exported', { filename }),
+      );
+    } catch (err) {
+      toast('error', t('logs.exportFailed', { err: errMessage(err) }));
+    } finally {
+      state.logsExportBusy = false;
+      setButtonBusy(button, false);
+    }
+  }
+
+  /* ------------------------------------------------------------ diagnostics */
+
+  const DIAGNOSTICS_SECTION_KEYS = {
+    application: 'diagnostics.sectionApplication',
+    connection: 'diagnostics.sectionConnection',
+    adapter: 'diagnostics.sectionAdapter',
+    routes: 'diagnostics.sectionRoutes',
+    nrpt: 'diagnostics.sectionNrpt',
+    allowlist: 'diagnostics.sectionAllowlist',
+    logs: 'diagnostics.sectionLogs',
+  };
+
+  function diagnosticsSectionLabel(id) {
+    return t(DIAGNOSTICS_SECTION_KEYS[id] || 'diagnostics.sectionUnknown');
+  }
+
+  function setDiagnosticsMessage(kind, message) {
+    state.diagnosticsMessage = message ? { kind: kind || 'error', message: String(message) } : null;
+    renderDiagnosticsMessage();
+  }
+
+  function renderDiagnosticsMessage() {
+    const node = $('diagnostics-message');
+    if (!node) return;
+    const info = state.diagnosticsMessage;
+    if (!info) {
+      node.className = 'alert hidden';
+      node.replaceChildren();
+      return;
+    }
+    node.className = 'alert ' + (info.kind || 'error');
+    node.textContent = info.message;
+  }
+
+  function renderDiagnosticsPreview() {
+    const box = $('diagnostics-preview');
+    if (!box) return;
+    const summary = state.diagnosticsPreview;
+    if (!summary) {
+      box.classList.add('hidden');
+      box.replaceChildren();
+      return;
+    }
+    const sections = Array.isArray(summary.sections) ? summary.sections : [];
+    const stat = (labelKey, value) =>
+      el('div', { class: 'diagnostics-stat' }, [
+        el('span', { class: 'diagnostics-stat-label', text: t(labelKey) }),
+        el('strong', {
+          text: value === null || value === undefined || value === '' ? t('diagnostics.none') : String(value),
+        }),
+      ]);
+    const children = [
+      el('div', { class: 'import-preview-head' }, [
+        el('h4', { text: t('diagnostics.summaryTitle') }),
+        el('span', {
+          class: 'badge accent',
+          text: t('diagnostics.distributionMode', {
+            mode: String(summary.distribution_mode || 'unknown'),
+          }),
+        }),
+      ]),
+      el('p', {
+        class: 'hint',
+        text: t('diagnostics.redactionNote', {
+          count: Number(summary.redaction_count) || 0,
+        }),
+      }),
+      el('div', { class: 'diagnostics-grid' }, [
+        stat('diagnostics.appVersion', summary.app_version),
+        stat('diagnostics.connectionPhase', summary.connection_phase),
+        stat('diagnostics.activeProfile', summary.active_profile),
+        stat('diagnostics.interface', summary.interface),
+        stat('diagnostics.assignedIp', summary.assigned_ip),
+        stat('diagnostics.routes', Number(summary.route_count) || 0),
+        stat('diagnostics.nrptDomains', Number(summary.nrpt_domain_count) || 0),
+        stat('diagnostics.dnsServers', Number(summary.dns_count) || 0),
+        stat(
+          'diagnostics.allowlist',
+          t('diagnostics.allowlistValue', {
+            routes: Number(summary.allowlist_route_count) || 0,
+            domains: Number(summary.allowlist_domain_count) || 0,
+          }),
+        ),
+        stat('diagnostics.logEntries', Number(summary.log_entries) || 0),
+        stat(
+          'diagnostics.systemProbe',
+          summary.system_probe_available
+            ? t('diagnostics.available')
+            : t('diagnostics.unavailable'),
+        ),
+        stat('diagnostics.sectionsCount', sections.length),
+      ]),
+    ];
+    if (sections.length > 0) {
+      children.push(
+        el('div', { class: 'import-section' }, [
+          el('h5', { text: t('diagnostics.sections') }),
+          el(
+            'ul',
+            { class: 'backup-file-list' },
+            sections.map((section) =>
+              el('li', {
+                text: t('diagnostics.sectionItem', {
+                  section: diagnosticsSectionLabel(section.id),
+                  lines: Number(section.line_count) || 0,
+                  bytes: Number(section.byte_count) || 0,
+                }),
+              }),
+            ),
+          ),
+        ]),
+      );
+    }
+    box.replaceChildren(...children);
+    box.classList.remove('hidden');
+  }
+
+  function updateDiagnosticsControls() {
+    const busy = Boolean(state.diagnosticsBusy || state.diagnosticsExportBusy);
+    const previewBtn = $('btn-diagnostics-preview');
+    const exportBtn = $('btn-diagnostics-export');
+    if (previewBtn && previewBtn.dataset.busy !== 'true') previewBtn.disabled = busy;
+    if (exportBtn && exportBtn.dataset.busy !== 'true') {
+      exportBtn.disabled = busy || !state.diagnosticsPreview;
+    }
+  }
+
+  function renderDiagnosticsUI() {
+    renderDiagnosticsMessage();
+    renderDiagnosticsPreview();
+    updateDiagnosticsControls();
+  }
+
+  async function handlePreviewDiagnostics() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.diagnosticsBusy || state.diagnosticsExportBusy) return;
+    const button = $('btn-diagnostics-preview');
+    state.diagnosticsBusy = true;
+    setDiagnosticsMessage(null, null);
+    setButtonBusy(button, true, t('diagnostics.previewing'));
+    updateDiagnosticsControls();
+    try {
+      const summary = await invoke('preview_diagnostics');
+      state.diagnosticsPreview = summary || null;
+      renderDiagnosticsPreview();
+    } catch (err) {
+      state.diagnosticsPreview = null;
+      const message = t('diagnostics.previewFailed', { err: errMessage(err) });
+      setDiagnosticsMessage('error', message);
+      toast('error', message);
+      renderDiagnosticsPreview();
+    } finally {
+      state.diagnosticsBusy = false;
+      setButtonBusy(button, false);
+      updateDiagnosticsControls();
+    }
+  }
+
+  async function handleExportDiagnostics() {
+    if (!tauri) {
+      toast('error', t('error.tauriUnavailable'));
+      return;
+    }
+    if (state.diagnosticsBusy || state.diagnosticsExportBusy) return;
+    if (!state.diagnosticsPreview) {
+      await handlePreviewDiagnostics();
+      if (!state.diagnosticsPreview) return;
+    }
+    const button = $('btn-diagnostics-export');
+    state.diagnosticsExportBusy = true;
+    setDiagnosticsMessage(null, null);
+    setButtonBusy(button, true, t('diagnostics.exporting'));
+    updateDiagnosticsControls();
+    try {
+      const result = await invoke('export_diagnostics');
+      if (!result) return;
+      const filename = result.filename ? String(result.filename) : 'splitforti-diagnostics.txt';
+      const savedPath = result.saved_path ? String(result.saved_path) : null;
+      if (result.summary) {
+        state.diagnosticsPreview = result.summary;
+        renderDiagnosticsPreview();
+      }
+      const message = savedPath
+        ? t('diagnostics.exportedPath', { path: savedPath })
+        : t('diagnostics.exported', { filename });
+      setDiagnosticsMessage('success', message);
+      toast('success', message);
+    } catch (err) {
+      const message = t('diagnostics.exportFailed', { err: errMessage(err) });
+      setDiagnosticsMessage('error', message);
+      toast('error', message);
+    } finally {
+      state.diagnosticsExportBusy = false;
+      setButtonBusy(button, false);
+      updateDiagnosticsControls();
+    }
   }
 
   /* ------------------------------------------------------------- event wiring */
@@ -3590,13 +3863,23 @@
     });
     $('log-autoscroll').addEventListener('change', (event) => {
       state.logAutoScroll = Boolean(event.target.checked);
+      updateLogPauseState();
       if (state.logAutoScroll) {
         const consoleEl = $('log-console');
         consoleEl.scrollTop = consoleEl.scrollHeight;
       }
     });
+    $('log-search').addEventListener('input', (event) => {
+      state.logQuery = String(event.target.value || '');
+      renderLogs();
+    });
+    $('btn-logs-export').addEventListener('click', handleExportLogs);
     $('btn-logs-clear').addEventListener('click', handleClearLogs);
     $('btn-logs-reload').addEventListener('click', reloadLogs);
+
+    // Diagnostics
+    $('btn-diagnostics-preview').addEventListener('click', handlePreviewDiagnostics);
+    $('btn-diagnostics-export').addEventListener('click', handleExportDiagnostics);
 
     // Escape menutup modal yang dapat dibatalkan (bukan prompt verifikasi)
     document.addEventListener('keydown', (event) => {
@@ -3681,6 +3964,7 @@
     updateAllowlistNavCount();
     renderSettingsLanguageField();
     renderLogs();
+    renderDiagnosticsUI();
     updateNavLogDot();
     syncPromptModal();
     $('nav-profile-count').textContent = String(state.profiles.length);
@@ -3734,6 +4018,7 @@
     renderSettings();
     renderBackupUI();
     renderLogs();
+    renderDiagnosticsUI();
     updateNavLogDot();
     syncPromptModal();
     $('nav-profile-count').textContent = String(state.profiles.length);

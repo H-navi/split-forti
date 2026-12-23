@@ -18,6 +18,9 @@ use crate::backup::{
     self, BackupExport, BackupImportMode, BackupImportResult, BackupPreview,
 };
 use crate::credentials::CredentialStore;
+use crate::diagnostics::{
+    self, DiagnosticsBundle, DiagnosticsInput, LogExport, SystemNetworkSnapshot,
+};
 use crate::engine::{SessionSpec, StatusObserver, VpnEngine};
 use crate::importers::{parse_import_all_with, parse_import_with, ImportOptions};
 use crate::models::{
@@ -27,6 +30,7 @@ use crate::models::{
 use crate::network::NetworkConfigurator;
 use crate::paths::{self, AppPaths, ResourcePaths};
 use crate::reconnect::{AutoReconnect, ReconnectOutcome, ReconnectPolicy, TriggerOutcome};
+use crate::runtime_info::RuntimeInfo;
 use crate::settings::{validate_settings, AutostartManager, SettingsStore};
 use crate::store::ProfileStore;
 
@@ -1413,6 +1417,50 @@ impl AppState {
             runtime_dir: self.paths.runtime_dir.display().to_string(),
             credential_backend: self.credential_backend.clone(),
         }
+    }
+
+    /// Ekspor log yang sudah difilter dan diredaksi (belum ditulis ke berkas).
+    pub fn export_logs(
+        &self,
+        stream: Option<&str>,
+        query: Option<&str>,
+    ) -> LogExport {
+        let logs = self.get_logs();
+        diagnostics::build_log_export(
+            &logs,
+            stream,
+            query,
+            diagnostics::now_ms(),
+        )
+    }
+
+    /// Rakit paket diagnostics dari snapshot state saat ini (tanpa mengubah
+    /// state engine atau konfigurasi jaringan).
+    pub fn build_diagnostics_bundle(
+        &self,
+        system: &SystemNetworkSnapshot,
+    ) -> DiagnosticsBundle {
+        let runtime_info = fs::read_to_string(&self.paths.info_path)
+            .ok()
+            .and_then(|content| RuntimeInfo::parse(&content).ok());
+        let active_routes: Vec<String> = fs::read_to_string(&self.paths.routes_path)
+            .map(|content| content.lines().map(str::to_string).collect())
+            .unwrap_or_default();
+        let app_info = self.app_info();
+        let status = self.status();
+        let allowlist = self.allowlist();
+        let logs = self.get_logs();
+        diagnostics::build_diagnostics_bundle(DiagnosticsInput {
+            app_info: &app_info,
+            status: &status,
+            allowlist: &allowlist,
+            logs: &logs,
+            runtime_info: runtime_info.as_ref(),
+            active_routes: &active_routes,
+            system,
+            distribution_mode: diagnostics::current_distribution_mode(),
+            generated_at_ms: diagnostics::now_ms(),
+        })
     }
 
     pub fn bootstrap(&self) -> Bootstrap {
@@ -3344,6 +3392,112 @@ set-routes = 1
         assert_eq!(reloaded.profiles().len(), 1);
         assert_eq!(reloaded.profiles()[0].id, old.profile.id);
         assert_eq!(reloaded.allowlist(), before_allow);
+    }
+
+    #[test]
+    fn log_export_and_diagnostics_bundle_do_not_leak_secrets() {
+        let h = Harness::new(true, false);
+        h.state
+            .save_profile(
+                h.draft("Kantor", "vpn.example.com:443"),
+                Some("profile-password-secret".into()),
+                true,
+            )
+            .unwrap();
+        h.state.set_allowlist("10.0.0.0/8\n.corp.local\n").unwrap();
+        let baseline_logs = h.logs.snapshot().len();
+        h.logs.push(LogEntry {
+            timestamp_ms: 1_700_000_000_000,
+            stream: "app".into(),
+            line: "password=app-secret-123".into(),
+        });
+        h.logs.push(LogEntry {
+            timestamp_ms: 1_700_000_001_000,
+            stream: "stdout".into(),
+            line: "Connected to gateway".into(),
+        });
+        h.logs.push(LogEntry {
+            timestamp_ms: 1_700_000_002_000,
+            stream: "stderr".into(),
+            line: "Cookie: SVPNCOOKIE=stderr-cookie-secret".into(),
+        });
+
+        let before_status = h.state.status();
+        let before_allowlist = h.state.allowlist();
+        let before_profiles = h.state.list_profiles();
+
+        let filtered = h
+            .state
+            .export_logs(Some("stderr"), Some("cookie"));
+        assert_eq!(filtered.entry_count, 1);
+        assert!(filtered.content.contains("Stream filter: stderr"));
+        assert!(!filtered.content.contains("stderr-cookie-secret"));
+        assert!(!filtered.content.contains("app-secret-123"));
+
+        let all = h.state.export_logs(None, None);
+        assert_eq!(all.entry_count, baseline_logs + 3);
+        assert!(all.content.contains("Connected to gateway"));
+        assert!(!all.content.contains("app-secret-123"));
+        assert!(!all.content.contains("stderr-cookie-secret"));
+        assert!(all.redaction_count >= 2);
+        assert!(all.saved_path.is_none());
+
+        fs::write(
+            h.state.paths().info_path.clone(),
+            "reason=connect\ntundev=SplitFortiVPN\ntunidx=27\n\
+             vpngateway=198.51.100.10\ninternal_ip4_address=10.250.10.25\n\
+             internal_ip4_dns=10.1.8.28\ninternal_ip4_mtu=1354\n\
+             route_count=2\ndummy_route=0\n",
+        )
+        .unwrap();
+        fs::write(
+            h.state.paths().routes_path.clone(),
+            "10.0.0.0/8\n192.168.50.0/24\n",
+        )
+        .unwrap();
+        let system = SystemNetworkSnapshot {
+            adapter: "SplitFortiVPN Up".into(),
+            routes: "10.0.0.0/8 via SplitFortiVPN".into(),
+            nrpt: ".corp.local -> 10.1.8.28".into(),
+        };
+        let bundle = h.state.build_diagnostics_bundle(&system);
+
+        assert_eq!(bundle.summary.app_version, env!("CARGO_PKG_VERSION"));
+        assert_eq!(bundle.summary.connection_phase, "disconnected");
+        assert_eq!(bundle.summary.allowlist_route_count, 1);
+        assert_eq!(bundle.summary.allowlist_domain_count, 1);
+        assert_eq!(bundle.summary.log_entries, baseline_logs + 3);
+        assert!(bundle.summary.system_probe_available);
+        assert!(bundle.summary.redaction_count >= 2);
+        assert!(!bundle.summary.distribution_mode.is_empty());
+        assert!(bundle.saved_path.is_none());
+        for needle in [
+            "SplitFortiVPN",
+            "10.250.10.25",
+            "10.0.0.0/8",
+            "192.168.50.0/24",
+            ".corp.local",
+            "Connected to gateway",
+            "Distribution mode:",
+        ] {
+            assert!(bundle.content.contains(needle), "tidak menemukan {needle}");
+        }
+        for secret in [
+            "profile-password-secret",
+            "app-secret-123",
+            "stderr-cookie-secret",
+        ] {
+            assert!(
+                !bundle.content.contains(secret),
+                "secret bocor: {secret}\n{}",
+                bundle.content
+            );
+        }
+
+        // Operasi baca-only tidak mengubah state koneksi, profil, atau allowlist.
+        assert_eq!(h.state.status(), before_status);
+        assert_eq!(h.state.allowlist(), before_allowlist);
+        assert_eq!(h.state.list_profiles(), before_profiles);
     }
 
     #[test]
